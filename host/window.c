@@ -7,7 +7,8 @@
  * Keys come from input.ini (keys.h; the launcher writes it), by default:
  * W/A/S/D = analog stick (movement), arrows = D-pad, K or Space = Cross,
  * L = Circle, J = Square, I = Triangle, Q = L, E = R, Enter = Start, V or
- * Backspace = Select. F3 = FPS line, F11 or Alt+Enter = fullscreen.
+ * Backspace = Select. F3 = FPS line, F11 or Alt+Enter = fullscreen,
+ * Shift+F11 = borderless window.
  *
  * The Multiplayer menu is "Create Server" / "Join Server" (lobby.h): the
  * room's code and player count show in the title bar. */
@@ -91,9 +92,11 @@ static void mlook_update(HWND h) {
 static volatile LONG g_closed;
 static void        (*g_on_close)(void);
 static int           g_scale = 2;
-static int           g_fullscreen;   /* borderless over the whole monitor */
+static int           g_mode;         /* MHFU_WINDOWED, _FULLSCREEN or _BORDERLESS, now */
+static int           g_start_mode;   /* the one to start in */
 static int           g_out_w, g_out_h; /* the window's client size; 0: PSP size times g_scale */
-static WINDOWPLACEMENT g_windowed = { sizeof(WINDOWPLACEMENT) };
+static WINDOWPLACEMENT g_windowed = { sizeof(WINDOWPLACEMENT) };   /* the window's place and style, while not windowed */
+static LONG          g_windowed_style;
 static HMENU         g_menu;
 static uint32_t      g_pixels[PSP_W * PSP_H];
 static int           g_gl;           /* the GL backend presents; WM_PAINT keeps out of its way */
@@ -139,25 +142,41 @@ static unsigned real_vk(WPARAM wp, LPARAM lp) {
 static uint32_t key_button(WPARAM wp, LPARAM lp) { return mhfu_keys_buttons(real_vk(wp, lp)); }
 static LONG     key_stick(WPARAM wp, LPARAM lp)  { return mhfu_keys_stick(real_vk(wp, lp)); }
 
-/* Borderless over the monitor the window is on, without the menu (the
- * Multiplayer menu comes back with the window). */
-static void set_fullscreen(HWND h, int on) {
-    if (on) {
-        GetWindowPlacement(h, &g_windowed);
-        MONITORINFO mi = { sizeof mi };
-        GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
+/* Over the monitor the window is on. A GL window of exactly the monitor's size
+ * can be taken by the driver for exclusive fullscreen, and Alt+Tab then blinks
+ * as the display changes hands: borderless is one row taller than the monitor,
+ * so it stays a window like any other. */
+static void cover_monitor(HWND h, int mode) {
+    MONITORINFO mi = { sizeof mi };
+    if (!GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                 mi.rcMonitor.bottom - mi.rcMonitor.top + (mode == MHFU_BORDERLESS ? 1 : 0),
+                 SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+}
+
+/* Fullscreen and borderless have no frame and no menu (the Multiplayer menu
+ * comes back with the window). The GL side reads the client size every frame. */
+static void set_mode(HWND h, int mode) {
+    if (mode == g_mode) return;
+    if (mode != MHFU_WINDOWED) {
+        if (g_mode == MHFU_WINDOWED) {         /* not between the other two: the window's place is kept */
+            GetWindowPlacement(h, &g_windowed);
+            /* Maximized comes back with the placement, not the style. */
+            g_windowed_style = GetWindowLongA(h, GWL_STYLE) & ~(LONG)(WS_MAXIMIZE | WS_MINIMIZE);
+        }
         SetMenu(h, NULL);
         SetWindowLongA(h, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-        SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        cover_monitor(h, mode);
     } else {
-        SetWindowLongA(h, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        SetWindowLongA(h, GWL_STYLE, g_windowed_style);
         SetMenu(h, g_menu);
         SetWindowPlacement(h, &g_windowed);
         SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
     }
-    g_fullscreen = on;
+    g_mode = mode;
 }
+
+static void toggle_mode(HWND h, int mode) { set_mode(h, g_mode == mode ? MHFU_WINDOWED : mode); }
 
 /* The framebuffer, converted to the 32-bit BGRX a DIB wants. */
 static void grab(void) {
@@ -190,7 +209,7 @@ static void grab(void) {
 enum {
     ID_CREATE = 100, ID_JOIN, ID_LEAVE, ID_ABOUT,
     ID_DLG_OK, ID_DLG_CANCEL, ID_PASS_EDIT, ID_CODE_EDIT, ID_ROOM_LIST, ID_REFRESH, ID_TEXT_EDIT,
-    ID_WHERE_NET, ID_WHERE_LAN, ID_MOUSE_LOOK, ID_WIDESCREEN, ID_HUD_CORNERS, ID_PASTE, ID_INVITE,
+    ID_WHERE_NET, ID_WHERE_LAN, ID_MOUSE_LOOK, ID_WIDESCREEN, ID_HUD_CORNERS, ID_PASTE, ID_INVITE, ID_BORDERLESS,
     ID_UPSCALE = 190,                    /* + 0..3: bilinear, nearest, bicubic, sharpen */
     ID_VOLUME = 200,                     /* + 0..10: 0 %, 10 % ... 100 % */
     ID_SENS = 220,                       /* + an index into k_sens */
@@ -323,7 +342,7 @@ static void show_rooms(HWND d, const mhfu_room *found, int n) {
                  g_rooms[i].locked ? "[passcode]  " : "", g_rooms[i].internet ? "(internet)" : "(LAN)", game);
         SendMessageA(list, LB_ADDSTRING, 0, (LPARAM)line);
     }
-    if (!g_nrooms) SendMessageA(list, LB_ADDSTRING, 0, (LPARAM)"No rooms found. Refresh, or paste the host's invite below.");
+    if (!g_nrooms) SendMessageA(list, LB_ADDSTRING, 0, (LPARAM)"No rooms found. Refresh, or paste an invite.");
     EnableWindow(GetDlgItem(d, ID_REFRESH), TRUE);
 }
 
@@ -554,6 +573,7 @@ static HMENU make_menu(void) {
     AppendMenuA(opt, MF_SEPARATOR, 0, NULL);
     AppendMenuA(opt, MF_STRING, ID_MOUSE_LOOK, "&Mouse look\tF7");
     AppendMenuA(opt, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(opt, MF_STRING, ID_BORDERLESS, "&Borderless window\tShift+F11");
     AppendMenuA(opt, MF_STRING, ID_WIDESCREEN, "&Widescreen (fill the window)");
     AppendMenuA(opt, MF_STRING, ID_HUD_CORNERS, "&HUD in the corners (widescreen, beta)");
     {
@@ -588,6 +608,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         case ID_MOUSE_LOOK: g_mlook_lock = !g_mlook_lock; mlook_update(h); break;
+        case ID_BORDERLESS: toggle_mode(h, MHFU_BORDERLESS); break;
         case ID_WIDESCREEN:
             /* The picture fills the window at once; the camera widens from the next area on. */
             mhfu_mod_set_widescreen(!mhfu_mod_widescreen());
@@ -705,8 +726,12 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             mlook_update(h);
             return 0;
         }
+        if (!(lp & (1 << 30)) && wp == VK_F11 && GetKeyState(VK_SHIFT) < 0) {
+            toggle_mode(h, MHFU_BORDERLESS);
+            return 0;
+        }
         if (!(lp & (1 << 30)) && (wp == VK_F11 || (wp == VK_RETURN && msg == WM_SYSKEYDOWN))) {
-            set_fullscreen(h, !g_fullscreen);
+            toggle_mode(h, MHFU_FULLSCREEN);
             return 0;
         }
         InterlockedOr(&g_buttons, (LONG)key_button(wp, lp));
@@ -737,6 +762,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         return 0;
+    case WM_DISPLAYCHANGE:                /* another resolution, or a monitor gone */
+        if (g_mode == MHFU_BORDERLESS) cover_monitor(h, g_mode);
+        break;
     case WM_KILLFOCUS:
         InterlockedExchange(&g_buttons, 0);
         InterlockedExchange(&g_stick, 0);
@@ -824,7 +852,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     SetEvent(ready);
     if (!h) { InterlockedExchange(&g_closed, 1); return 1; }
     ShowWindow(h, SW_SHOW);
-    if (g_fullscreen) set_fullscreen(h, 1);
+    set_mode(h, g_start_mode);
     SetTimer(h, 1, 16, NULL);
     SetTimer(h, 2, 2000, NULL);      /* the title's player count */
     SetTimer(h, 3, 500, NULL);       /* the FPS overlay */
@@ -843,7 +871,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
 }
 
 void mhfu_window_options(int fullscreen, int out_w, int out_h, const char *keys_ini) {
-    g_fullscreen = fullscreen;
+    g_start_mode = fullscreen;
     g_out_w = out_w;
     g_out_h = out_h;
     mhfu_keys_load(keys_ini);

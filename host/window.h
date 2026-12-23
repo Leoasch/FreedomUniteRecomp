@@ -10,9 +10,14 @@
  * exit code. main() hands itself to this. The Win32 window does not use it. */
 int mhfu_window_main(int (*game)(int, char **), int argc, char **argv);
 
-/* Before mhfu_window_start: start borderless fullscreen (F11 and Alt+Enter
- * toggle it), the window's client size (0, 0: 480x272 times the scale), and
- * the key bindings file (keys.h; NULL: the defaults). */
+/* How the window sits on the display. MHFU_BORDERLESS is the Win32 window's;
+ * the SDL one takes it as MHFU_FULLSCREEN. */
+enum { MHFU_WINDOWED, MHFU_FULLSCREEN, MHFU_BORDERLESS };
+
+/* Before mhfu_window_start: the mode to start in (MHFU_*; F11 and Alt+Enter
+ * toggle fullscreen, Shift+F11 borderless), the window's client size (0, 0:
+ * 480x272 times the scale), and the key bindings file (keys.h; NULL: the
+ * defaults). */
 void mhfu_window_options(int fullscreen, int out_w, int out_h, const char *keys_ini);
 
 /* Open the window on its own thread, `scale` times 480x272. 0 on success. */

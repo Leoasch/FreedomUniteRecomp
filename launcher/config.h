@@ -31,6 +31,7 @@ struct Config {
     int  render_scale = 2;              // the GE's internal resolution: 480x272 times this
     std::string output = "960x544";     // the window's client size, "WxH"
     bool fullscreen = false;
+    bool borderless = false;            // Windows: a borderless window over the display; wins over fullscreen
     int  volume = 100;                  // the game's master volume, percent (MHFU_VOLUME)
     int  mouse_sens = 100;              // the mouse camera's sensitivity, percent (MHFU_MOUSE_SENS)
     bool widescreen = false;            // fill the window (MHFU_WIDESCREEN)

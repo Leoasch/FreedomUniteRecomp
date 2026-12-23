@@ -159,6 +159,7 @@ bool config_load(Config &c) {
         else if (k == "render_scale") c.render_scale = std::clamp(atoi(v.c_str()), 1, 5);
         else if (k == "output") c.output = v;
         else if (k == "fullscreen") b(c.fullscreen);
+        else if (k == "borderless") b(c.borderless);
         else if (k == "fps60") b(c.fps60);
         else if (k == "smooth") b(c.smooth);
         else if (k == "volume") c.volume = std::clamp(atoi(v.c_str()), 0, 100);
@@ -229,6 +230,7 @@ bool config_save(const Config &c) {
     o << "render_scale=" << c.render_scale << "\n";
     o << "output=" << escape(c.output) << "\n";
     o << "fullscreen=" << (c.fullscreen ? 1 : 0) << "\n";
+    o << "borderless=" << (c.borderless ? 1 : 0) << "\n";
     o << "fps60=" << (c.fps60 ? 1 : 0) << "\n";
     o << "smooth=" << (c.smooth ? 1 : 0) << "\n";
     o << "volume=" << c.volume << "\n";

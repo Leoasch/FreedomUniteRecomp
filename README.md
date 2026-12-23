@@ -54,7 +54,7 @@ Questions, bug reports, finding other hunters: join the **[Discord server](https
 | **Mods** | Widescreen, CWCheat cheats, and built-in mods: Target Camera + Crosshair, Damage Numbers, Gathering Node Indicators |
 | **Texture packs** | HD packs made for PPSSPP (PNG or KTX2, with their style variants), optional |
 | **Android** | Touch buttons you can move and resize, a swipe camera, weapon buttons that change with your weapon, a save folder you choose |
-| **PC launcher** | Windows and Linux: profiles, upscaling, fullscreen, key bindings, controller tester, RetroAchievements, update check, log |
+| **PC launcher** | Windows and Linux: profiles, upscaling, fullscreen, borderless window (Windows), key bindings, controller tester, RetroAchievements, update check, log |
 | **Linux and Steam Deck** | A native x86_64 build with the same launcher; the Deck's controls, R3 for the menu, touch screen, mouse camera |
 | **Controllers** | DualSense, DualShock, Xbox and more (SDL3); the right stick moves the camera |
 | **RetroAchievements** | Sign in once; unlocks pop up in game (softcore) |

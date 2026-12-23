@@ -466,6 +466,15 @@ static const char *k_scales[] = {"1\xC3\x97 native (480\xC3\x97" "272)", "2\xC3\
                                  "5\xC3\x97 (2400\xC3\x97" "1360)"};
 static const char *k_outputs[] = {"960x544", "1280x720", "1440x816", "1600x900", "1920x1080", "2560x1440", "3840x2160"};
 
+// The display mode: Borderless is the Win32 window's (host/window.c).
+#ifdef _WIN32
+#define BORDERLESS_HINT "  \xC2\xB7  Shift+F11: borderless"
+static const char *display_mode() { return g_cfg.borderless ? "Borderless" : g_cfg.fullscreen ? "Fullscreen" : "Windowed"; }
+#else
+#define BORDERLESS_HINT ""
+static const char *display_mode() { return g_cfg.fullscreen ? "Fullscreen" : "Windowed"; }
+#endif
+
 static std::string pretty(const std::string &wxh) {
     std::string s = wxh;
     const size_t x = s.find('x');
@@ -565,7 +574,17 @@ static void page_play(float w, float h) {
         ImGui::EndCombo();
     }
     ImGui::SetCursorPosX(lw);
+#ifdef _WIN32
+    ImGui::SetNextItemWidth(width - lw);
+    int mode = g_cfg.borderless ? 2 : g_cfg.fullscreen ? 1 : 0;
+    if (ImGui::Combo("##mode", &mode, "Windowed\0Fullscreen\0Borderless\0")) {
+        g_cfg.fullscreen = mode == 1;
+        g_cfg.borderless = mode == 2;
+        changed();
+    }
+#else
     if (ImGui::Checkbox("Fullscreen", &g_cfg.fullscreen)) changed();
+#endif
     label("60 FPS");
     ImGui::SetNextItemWidth(width - lw);
     fps_combo("##fps");
@@ -585,7 +604,7 @@ static void page_play(float w, float h) {
     ImGui::PushFont(g_small);
     ImGui::SetCursorPosX(lw);
     ImGui::PushStyleColor(ImGuiCol_Text, C_DIM);
-    ImGui::TextWrapped("F11 or Alt+Enter: fullscreen in game  \xC2\xB7  F4: 60 FPS  \xC2\xB7  F5/F6: volume  \xC2\xB7  F7: mouse look");
+    ImGui::TextWrapped("F11 or Alt+Enter: fullscreen in game" BORDERLESS_HINT "  \xC2\xB7  F4: 60 FPS  \xC2\xB7  F5/F6: volume  \xC2\xB7  F7: mouse look");
     ImGui::PopStyleColor();
     ImGui::PopFont();
     ImGui::EndChild();
@@ -613,7 +632,7 @@ static void page_play(float w, float h) {
     ImGui::BeginGroup();
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 10);
     ImGui::TextColored(C_DIM, "%s  \xC2\xB7  %s  \xC2\xB7  %s  \xC2\xB7  profile %s", k_scales[g_cfg.render_scale - 1],
-                       pretty(g_cfg.output).c_str(), g_cfg.fullscreen ? "Fullscreen" : "Windowed", g_cfg.profile.c_str());
+                       pretty(g_cfg.output).c_str(), display_mode(), g_cfg.profile.c_str());
     if (!g_status.empty()) ImGui::TextColored(C_WARN, "%s", g_status.c_str());
     else if (running) ImGui::TextColored(C_OK, "On the hunt: the game is running.");
     else if (game_exit_code() > 0) ImGui::TextColored(C_WARN, "The game ended with code %d: see Log.", game_exit_code());
@@ -848,7 +867,8 @@ static void page_keyboard(float w, float) {
     ImGui::SetCursorPos(ImVec2(30, 24));
     ImGui::BeginChild("kbd", ImVec2(w - 60, -20));
     page_title("Keyboard", "Key bindings for the PSP's controls. A controller keeps working side by side (see "
-                           "Controller). F3 shows the FPS line and F11 or Alt+Enter toggles fullscreen; those stay fixed.");
+                           "Controller). F3 shows the FPS line and F11 or Alt+Enter toggles fullscreen; those stay fixed."
+                           BORDERLESS_HINT);
     begin_panel("keys", ImVec2(0, -54));
     heading("Buttons");
     if (ImGui::BeginTable("keys", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX | ImGuiTableFlags_ScrollY)) {

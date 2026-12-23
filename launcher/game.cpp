@@ -204,7 +204,8 @@ bool game_start(const Config &c, std::string &err) {
     std::wstring cmd = quote(paths::host_exe()) + L" " + quote(paths::eboot(c)) + L" " + quote(root);
     if (!paths::iso(c).empty()) cmd += L" --iso " + quote(paths::iso(c));
     cmd += L" --budget 2000000000 --seconds 864000 --window " + std::to_wstring(c.render_scale);
-    if (c.fullscreen) cmd += L" --fullscreen";
+    if (c.borderless) cmd += L" --borderless";
+    else if (c.fullscreen) cmd += L" --fullscreen";
     if (!c.output.empty()) cmd += L" --size " + W(c.output);
     cmd += L" --keys " + quote(keys);
     if (!c.nick.empty()) cmd += L" --nick " + quote(c.nick);

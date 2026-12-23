@@ -14,7 +14,7 @@
  * work/gen/, which is never committed.
  *
  *   mhfu_host <decrypted EBOOT> <root dir> [--iso FILE] [--budget N] [--seconds N]
- *             [--window [SCALE]] [--fullscreen] [--size WxH] [--keys INI] [--press SCRIPT] [--snap N] [--name NAME]
+ *             [--window [SCALE]] [--fullscreen | --borderless] [--size WxH] [--keys INI] [--press SCRIPT] [--snap N] [--name NAME]
  *
  * --window shows the game and takes the keyboard (see window.c); closing it
  * ends the run. --press feeds timed button presses, counted in game frames
@@ -583,7 +583,7 @@ int main(int argc, char **argv) {
     }
     if (argc < 3) {
         fprintf(stderr, "usage: %s <decrypted EBOOT> <root dir> [--iso FILE] [--budget N] [--seconds N]"
-                " [--window [SCALE]] [--fullscreen] [--size WxH] [--keys INI] [--press SCRIPT] [--snap N] [--name NAME]\n"
+                " [--window [SCALE]] [--fullscreen | --borderless] [--size WxH] [--keys INI] [--press SCRIPT] [--snap N] [--name NAME]\n"
                 "       multiplayer: [--net-create | --net-join CODE] [--net-pass 1234] [--nick NAME] [--mac 02:..] [--relay HOST[:PORT]]\n",
                 argv[0]);
         return 2;
@@ -606,7 +606,8 @@ int main(int argc, char **argv) {
             if (more && argv[i + 1][0] >= '1' && argv[i + 1][0] <= '9') window = atoi(argv[++i]);
         }
         else if (!strcmp(argv[i], "--net-create")) net_create = 1;
-        else if (!strcmp(argv[i], "--fullscreen")) fullscreen = 1;
+        else if (!strcmp(argv[i], "--fullscreen")) fullscreen = MHFU_FULLSCREEN;
+        else if (!strcmp(argv[i], "--borderless")) fullscreen = MHFU_BORDERLESS;
         else if (!more) break;
         else if (!strcmp(argv[i], "--net-join")) net_join = argv[++i];
         else if (!strcmp(argv[i], "--net-pass")) net_pass = argv[++i];
