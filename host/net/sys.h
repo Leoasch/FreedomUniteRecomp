@@ -29,6 +29,7 @@ net_sock net_tcp_connect(const char *host, uint16_t port, int timeout_ms);
 net_sock net_tcp_accept(net_sock s, char *peer, size_t peer_cap);
 /* A UDP socket bound to `port` on every interface, broadcast allowed. */
 net_sock net_udp_bind(uint16_t port);
+/* To everyone on every network this device is on. */
 int  net_udp_broadcast(net_sock s, uint16_t port, const void *buf, int len);
 int  net_udp_recvfrom(net_sock s, void *buf, int cap, uint32_t *ip, uint16_t *port);
 int  net_udp_sendto(net_sock s, uint32_t ip, uint16_t port, const void *buf, int len);
@@ -49,6 +50,18 @@ int  net_poll(const net_sock *socks, int n, uint8_t *ready, int timeout_ms);
 
 /* Dotted IPv4 of `ip` (host byte order). */
 void net_ip_str(uint32_t ip, char *out, size_t cap);
+/* The other way round, for a string that is a dotted IPv4 and nothing else. 1 if it was. */
+int  net_ip_parse(const char *s, uint32_t *ip);
+/* An address of a home network or a VPN (Tailscale, Radmin VPN, Hamachi), not a public one. */
+int  net_ip_private(uint32_t ip);
+
+/* The IPv4 networks this device is on now; the one to the internet comes first among the LANs. */
+enum { NET_OTHER = 0, NET_LAN, NET_VPN };   /* NET_OTHER: mobile data, a virtual switch ... */
+typedef struct {
+    uint32_t ip, bcast;     /* host byte order; bcast 0 where there is no broadcast (most VPNs) */
+    int kind;
+} net_local;
+int  net_local_list(net_local *out, int max);
 
 /* ---- threads ---- */
 typedef struct net_mutex net_mutex;
@@ -64,6 +77,8 @@ void net_sleep_ms(int ms);
 
 /* Monotonic milliseconds. */
 uint64_t net_now_ms(void);
+/* Monotonic microseconds: setting the PC's date and time does not move them. */
+uint64_t net_now_us(void);
 
 /* `n` bytes from the system's random source (falls back to the clock). */
 void net_random(void *out, size_t n);

@@ -211,8 +211,8 @@ the recompiled code. Online, a room runs at its slowest player's rate (the chat 
 ## Multiplayer
 
 1. One player chooses **Create Server** (optionally with a 4-digit passcode).
-2. The others choose **Join Server** and pick the room from the list (players, lock, 30/60 FPS, ping), or type its
-   code, like `MH-4K7Q`.
+2. The others choose **Join Server** and pick the room from the list (players, lock, 30/60 FPS, ping), type its
+   code, like `MH-4K7Q`, or use **Paste invite**.
 3. Everyone goes online in the game as usual: the Gathering Hall.
 
 Rooms work on the same Wi-Fi or hotspot, or **over the internet** through the project's relay, between PCs and
@@ -220,6 +220,12 @@ phones; nobody forwards a port. On Windows it is the game window's **Multiplayer
 *Online* tab (F1), on Android the menu's *Multiplayer*. In a room, **F1** on PC (or the chat bubble on a phone)
 opens the room chat. Another relay can be set with `relay=host:port` in
 `<root>/net.cfg`.
+
+**Over a VPN** such as Tailscale (Windows and Android) or Radmin VPN (Windows only), the host sends their friends the
+invite: **Multiplayer > Copy invite** on Windows, **Send invite** on Android. A friend copies the whole message and
+chooses **Join Server > Paste invite** (**Code or invite** on Android); typing the host's IPv4 address works as well.
+That is needed once: the game remembers everyone who was in the room, and their rooms are in the list from then on,
+whoever hosts.
 
 ## Building from source
 

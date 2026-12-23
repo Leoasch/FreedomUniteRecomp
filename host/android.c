@@ -33,10 +33,26 @@ JNIEXPORT jboolean FN(lobbyHasRelay)(JNIEnv *env, jclass cls) { (void)env; (void
 
 JNIEXPORT jstring FN(lobbyJoin)(JNIEnv *env, jclass cls, jstring code, jstring pass) {
     (void)cls;
-    char c[32], p[16], err[256];
+    char c[512], p[16], err[256];
     str(env, code, c, sizeof c);
     str(env, pass, p, sizeof p);
     return mhfu_lobby_join(c, p, err, sizeof err) == 0 ? NULL : (*env)->NewStringUTF(env, err);
+}
+
+/* The invite to the room this device hosts, after its MHFU_INVITE_ digit; "" when not hosting. */
+JNIEXPORT jstring FN(lobbyInvite)(JNIEnv *env, jclass cls) {
+    (void)cls;
+    char inv[256], out[260] = "";
+    const int kind = mhfu_lobby_invite(inv, sizeof inv);
+    if (kind != MHFU_INVITE_NONE) snprintf(out, sizeof out, "%d%s", kind, inv);
+    return (*env)->NewStringUTF(env, out);
+}
+
+JNIEXPORT jboolean FN(lobbyIsInvite)(JNIEnv *env, jclass cls, jstring text) {
+    (void)cls;
+    char t[512];
+    str(env, text, t, sizeof t);
+    return (jboolean)mhfu_lobby_is_invite(t);
 }
 
 JNIEXPORT void FN(lobbyLeave)(JNIEnv *env, jclass cls) { (void)env; (void)cls; mhfu_lobby_leave(); }

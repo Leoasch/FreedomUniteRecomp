@@ -137,7 +137,7 @@ final class RoomPicker {
         return row;
     }
 
-    /** The dialog. `byCode` opens "Join by code"; `pick` joins a room (asking its passcode first when it has one). */
+    /** The dialog. `byCode` opens "Code or invite"; `pick` joins a room (asking its passcode first when it has one). */
     static void show(Activity a, Runnable byCode, Pick pick) {
         final List<Room> all = new ArrayList<>(), shown = new ArrayList<>();
 
@@ -189,7 +189,7 @@ final class RoomPicker {
                     shown.add(r);
             adapter.notifyDataSetChanged();
             if (loading[0]) status.setText("Looking for rooms...");
-            else if (all.isEmpty()) status.setText("No open rooms on this network or the server. Create one, or join by code.");
+            else if (all.isEmpty()) status.setText("No open rooms found. Create one, or paste the host's invite (Code or invite).");
             else status.setText(shown.size() + " of " + all.size() + (all.size() == 1 ? " room" : " rooms") + "  ·  nearest first");
         };
         search.addTextChangedListener(new TextWatcher() {
@@ -219,7 +219,7 @@ final class RoomPicker {
         AlertDialog d = new AlertDialog.Builder(a, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Join Server")
                 .setView(col)
-                .setNeutralButton("Join by code", (x, w) -> byCode.run())
+                .setNeutralButton("Code or invite", (x, w) -> byCode.run())
                 .setNegativeButton("Close", null)
                 .create();
         list.setOnItemClickListener((p, v, i, id) -> {

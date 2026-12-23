@@ -1,6 +1,8 @@
 package com.pateeerq.mhfu;
 
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -55,6 +57,9 @@ public class MhfuActivity extends SDLActivity {
     // host/android.c
     static native String lobbyCreate(String passcode, boolean internet);
     static native boolean lobbyHasRelay();
+    /** The invite to the room this phone hosts, after a digit: 1 same network only, 2 VPN, 3 internet; "" if none. */
+    static native String lobbyInvite();
+    static native boolean lobbyIsInvite(String text);
     static native String lobbyJoin(String code, String passcode);
     static native void lobbyLeave();
     static native String[] lobbyList();
@@ -373,13 +378,15 @@ public class MhfuActivity extends SDLActivity {
             EditText nick = field("Hunter", lobbyNick(), InputType.TYPE_CLASS_TEXT);
             nick.setFilters(new InputFilter[] { new InputFilter.LengthFilter(15) });
             col.addView(nick, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            TextView how = line("Create Server opens a room (over the internet, or on this Wi-Fi or hotspot); the "
-                    + "others choose Join Server and pick it. Then go online in the game as usual (Gathering Hall).");
+            TextView how = line("Create Server opens a room; send your friends the invite the first time, after that they "
+                    + "find your rooms under Join Server. Then go online in the game as usual (Gathering Hall).");
             how.setTextSize(13);
             col.addView(how);
             final boolean inRoom = !lobbyCode().isEmpty();
+            final boolean hosting = !lobbyInvite().isEmpty();
             AlertDialog.Builder b = dialog("Multiplayer").setView(col)
-                    .setPositiveButton("Create Server", (d, w) -> { saveNick(nick); askCreate(); })
+                    .setPositiveButton(hosting ? "Send invite" : "Create Server",
+                            (d, w) -> { saveNick(nick); if (hosting) sendInvite(); else askCreate(); })
                     .setNeutralButton("Join Server", (d, w) -> { saveNick(nick); findRooms(); });
             if (inRoom) b.setNegativeButton("Leave room", (d, w) -> { saveNick(nick); lobbyLeave(); toast("Left the room."); });
             else b.setNegativeButton("Close", (d, w) -> saveNick(nick));
@@ -418,8 +425,12 @@ public class MhfuActivity extends SDLActivity {
                     busy("Opening a room...", () -> lobbyCreate(p, internet), err -> {
                         if (err != null) { dialog("Create Server").setMessage(err).setPositiveButton("OK", null).show(); return; }
                         dialog("Room " + lobbyCode()).setMessage("The room is open" + (p.isEmpty() ? "" : " (passcode " + p + ")")
-                                + ". The others choose Join Server and pick it, or type the code " + lobbyCode() + ".")
-                                .setPositiveButton("OK", null).show();
+                                + ". Friends you have played with find it under Join Server. The first time, send them the invite, "
+                                + "then come back to the game: nobody can join while it is in the background."
+                                + (lobbyInvite().startsWith("1") ? "\n\nNo VPN is on: only players on this same network can join. "
+                                        + "For friends elsewhere, turn on Tailscale and make the room again." : ""))
+                                .setPositiveButton("Send invite", (d2, w2) -> sendInvite())
+                                .setNegativeButton("Close", null).show();
                     });
                 })
                 .setNegativeButton("Cancel", null)
@@ -434,14 +445,35 @@ public class MhfuActivity extends SDLActivity {
         }));
     }
 
+    /** The invite, through whatever the player picks (WhatsApp, Discord ...). */
+    private void sendInvite() {
+        String s = lobbyInvite();
+        if (s.isEmpty()) { toast("The room is closed."); return; }
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, s.substring(1)), "Send the invite"));
+    }
+
+    private void pasteInvite() {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        ClipData c = cm.getPrimaryClip();
+        CharSequence t = c != null && c.getItemCount() > 0 ? c.getItemAt(0).coerceToText(this) : null;
+        if (t == null || !lobbyIsInvite(t.toString())) {
+            dialog("Join Server").setMessage("There is no invite to paste. Copy the host's whole message first.")
+                    .setPositiveButton("OK", (d, w) -> askCode()).show();
+            return;
+        }
+        join(t.toString(), "");
+    }
+
     private void askCode() {
         LinearLayout col = column();
-        EditText code = field("MH-4K7Q", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        EditText code = field("MH-4K7Q, or 100.x.y.z", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         EditText pass = passcodeField();
         col.addView(code);
         col.addView(pass);
-        dialog("Join by code").setView(col)
+        dialog("Code, address or invite").setView(col)
                 .setPositiveButton("Join", (d, w) -> join(code.getText().toString(), pass.getText().toString()))
+                .setNeutralButton("Paste invite", (d, w) -> pasteInvite())
                 .setNegativeButton("Cancel", null)
                 .show();
     }
@@ -458,7 +490,7 @@ public class MhfuActivity extends SDLActivity {
     }
 
     private void join(String code, String pass) {
-        busy("Joining " + code + "...", () -> lobbyJoin(code, pass), err -> {
+        busy(code.length() > 20 ? "Joining..." : "Joining " + code + "...", () -> lobbyJoin(code, pass), err -> {
             if (err != null) dialog("Join Server").setMessage(err).setPositiveButton("OK", null).show();
             else toast("In room " + lobbyCode() + ". " + lobbyStatus());
         });

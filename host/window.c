@@ -184,12 +184,13 @@ static void grab(void) {
  * As in Monster Hunter's online lobbies: Create Server asks for an optional
  * 4-digit passcode; Join Server lists the open rooms (this network and the
  * relay), each with its host, player count and a lock if it has a passcode,
- * and the passcode is asked for there. A code typed in joins directly. */
+ * and the passcode is asked for there. A code or an address typed in, or a
+ * pasted invite (lobby.h), joins directly. */
 
 enum {
     ID_CREATE = 100, ID_JOIN, ID_LEAVE, ID_ABOUT,
     ID_DLG_OK, ID_DLG_CANCEL, ID_PASS_EDIT, ID_CODE_EDIT, ID_ROOM_LIST, ID_REFRESH, ID_TEXT_EDIT,
-    ID_WHERE_NET, ID_WHERE_LAN, ID_MOUSE_LOOK, ID_WIDESCREEN, ID_HUD_CORNERS,
+    ID_WHERE_NET, ID_WHERE_LAN, ID_MOUSE_LOOK, ID_WIDESCREEN, ID_HUD_CORNERS, ID_PASTE, ID_INVITE,
     ID_UPSCALE = 190,                    /* + 0..3: bilinear, nearest, bicubic, sharpen */
     ID_VOLUME = 200,                     /* + 0..10: 0 %, 10 % ... 100 % */
     ID_SENS = 220,                       /* + an index into k_sens */
@@ -203,7 +204,7 @@ static const int k_sens[] = { 25, 50, 75, 100, 125, 150, 200, 250, 300 };
 
 static volatile LONG g_lobby_busy;
 static char          g_lobby_err[256];
-static char          g_join_code[16];
+static char          g_join_code[512];      /* a code, an address or a whole invite */
 static char          g_pass[8];
 static int           g_internet;          /* Create Server: on the relay */
 
@@ -322,8 +323,37 @@ static void show_rooms(HWND d, const mhfu_room *found, int n) {
                  g_rooms[i].locked ? "[passcode]  " : "", g_rooms[i].internet ? "(internet)" : "(LAN)", game);
         SendMessageA(list, LB_ADDSTRING, 0, (LPARAM)line);
     }
-    if (!g_nrooms) SendMessageA(list, LB_ADDSTRING, 0, (LPARAM)"No rooms found. Refresh, or type a code below.");
+    if (!g_nrooms) SendMessageA(list, LB_ADDSTRING, 0, (LPARAM)"No rooms found. Refresh, or paste the host's invite below.");
     EnableWindow(GetDlgItem(d, ID_REFRESH), TRUE);
+}
+
+/* The clipboard's text on one line, characters past ASCII as spaces. */
+static void clip_get(HWND h, char *out, size_t cap) {
+    size_t n = 0;
+    if (OpenClipboard(h)) {
+        HANDLE d = GetClipboardData(CF_UNICODETEXT);
+        const WCHAR *w = d ? (const WCHAR *)GlobalLock(d) : NULL;
+        for (; w && w[n] && n + 1 < cap; n++) out[n] = w[n] >= 32 && w[n] < 127 ? (char)w[n] : ' ';
+        if (w) GlobalUnlock(d);
+        CloseClipboard();
+    }
+    out[n] = 0;
+}
+
+static int clip_set(HWND h, const char *s) {
+    const size_t n = strlen(s) + 1;
+    HGLOBAL m = GlobalAlloc(GMEM_MOVEABLE, n);
+    if (!m) return -1;
+    memcpy(GlobalLock(m), s, n);
+    GlobalUnlock(m);
+    int ok = 0;
+    if (OpenClipboard(h)) {
+        EmptyClipboard();
+        ok = SetClipboardData(CF_TEXT, m) != NULL;
+        CloseClipboard();
+    }
+    if (!ok) GlobalFree(m);
+    return ok ? 0 : -1;
 }
 
 static LRESULT CALLBACK join_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -334,14 +364,15 @@ static LRESULT CALLBACK join_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                             12, 30, 396, 150, ID_ROOM_LIST, WS_EX_CLIENTEDGE);
         SendMessageA(list, WM_SETFONT, (WPARAM)GetStockObject(ANSI_FIXED_FONT), TRUE);
         control(h, "BUTTON", "Refresh", WS_TABSTOP, 330, 186, 78, 26, ID_REFRESH, 0);
-        control(h, "STATIC", "Room code:", 0, 12, 192, 70, 18, 0, 0);
-        HWND code = control(h, "EDIT", "", WS_TABSTOP | ES_UPPERCASE, 86, 188, 110, 24, ID_CODE_EDIT, WS_EX_CLIENTEDGE);
-        SendMessageA(code, EM_SETLIMITTEXT, 9, 0);
-        control(h, "STATIC", "Passcode:", 0, 12, 224, 70, 18, 0, 0);
-        HWND pass = control(h, "EDIT", "", WS_TABSTOP | ES_NUMBER, 86, 220, 110, 24, ID_PASS_EDIT, WS_EX_CLIENTEDGE);
+        control(h, "STATIC", "Code, address (100.x.y.z) or invite:", 0, 12, 200, 300, 18, 0, 0);
+        HWND code = control(h, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, 12, 220, 290, 24, ID_CODE_EDIT, WS_EX_CLIENTEDGE);
+        SendMessageA(code, EM_SETLIMITTEXT, sizeof g_join_code - 1, 0);
+        control(h, "BUTTON", "Paste invite", WS_TABSTOP, 310, 219, 98, 26, ID_PASTE, 0);
+        control(h, "STATIC", "Passcode:", 0, 12, 260, 70, 18, 0, 0);
+        HWND pass = control(h, "EDIT", "", WS_TABSTOP | ES_NUMBER, 86, 256, 110, 24, ID_PASS_EDIT, WS_EX_CLIENTEDGE);
         SendMessageA(pass, EM_SETLIMITTEXT, 4, 0);
-        control(h, "BUTTON", "Join", WS_TABSTOP | BS_DEFPUSHBUTTON, 246, 254, 78, 26, ID_DLG_OK, 0);
-        control(h, "BUTTON", "Cancel", WS_TABSTOP, 330, 254, 78, 26, ID_DLG_CANCEL, 0);
+        control(h, "BUTTON", "Join", WS_TABSTOP | BS_DEFPUSHBUTTON, 246, 292, 78, 26, ID_DLG_OK, 0);
+        control(h, "BUTTON", "Cancel", WS_TABSTOP, 330, 292, 78, 26, ID_DLG_CANCEL, 0);
         g_nrooms = 0;
         refresh_rooms(h);
         return 0;
@@ -363,10 +394,21 @@ static LRESULT CALLBACK join_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_REFRESH:
             refresh_rooms(h);
             return 0;
+        case ID_PASTE: {
+            char t[sizeof g_join_code];
+            clip_get(h, t, sizeof t);
+            if (!mhfu_lobby_is_invite(t)) {
+                MessageBoxA(h, "There is no invite to paste. Copy the host's whole message first.", "Multiplayer", MB_OK | MB_ICONINFORMATION);
+                return 0;
+            }
+            SetDlgItemTextA(h, ID_CODE_EDIT, t);
+            PostMessageA(h, WM_COMMAND, ID_DLG_OK, 0);
+            return 0;
+        }
         case ID_DLG_OK: case IDOK: {
             GetDlgItemTextA(h, ID_CODE_EDIT, g_join_code, sizeof g_join_code);
             if (!g_join_code[0]) {
-                MessageBoxA(h, "Pick a room, or type its code.", "Multiplayer", MB_OK | MB_ICONINFORMATION);
+                MessageBoxA(h, "Pick a room, type its code or the host's address, or paste the invite.", "Multiplayer", MB_OK | MB_ICONINFORMATION);
                 return 0;
             }
             if (read_pass(h) != 0) return 0;
@@ -485,12 +527,13 @@ int mhfu_window_text_result(uint16_t *out, int cap) {
 }
 
 static void ask_create(void) { open_dialog("mhfu_create", create_proc, "Create Server", 324, mhfu_lobby_has_relay() ? 140 : 108); }
-static void ask_join(void)   { open_dialog("mhfu_join", join_proc, "Join Server", 420, 292); }
+static void ask_join(void)   { open_dialog("mhfu_join", join_proc, "Join Server", 420, 330); }
 
 static HMENU make_menu(void) {
     HMENU bar = CreateMenu(), mp = CreatePopupMenu();
     AppendMenuA(mp, MF_STRING, ID_CREATE, "&Create Server");
     AppendMenuA(mp, MF_STRING, ID_JOIN, "&Join Server...");
+    AppendMenuA(mp, MF_STRING, ID_INVITE, "Copy &invite");
     AppendMenuA(mp, MF_SEPARATOR, 0, NULL);
     AppendMenuA(mp, MF_STRING, ID_LEAVE, "&Leave Server");
     AppendMenuA(bar, MF_POPUP, (UINT_PTR)mp, "&Multiplayer");
@@ -538,6 +581,12 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_CREATE: if (!g_lobby_busy) ask_create(); break;
         case ID_JOIN:   if (!g_lobby_busy) ask_join(); break;
         case ID_LEAVE:  mhfu_lobby_leave(); update_title(); break;
+        case ID_INVITE: {
+            char inv[256];
+            if (mhfu_lobby_invite(inv, sizeof inv) != MHFU_INVITE_NONE && clip_set(h, inv) == 0)
+                mhfu_window_chat(NULL, "Invite copied: paste it in a message to your friends", 1);
+            break;
+        }
         case ID_MOUSE_LOOK: g_mlook_lock = !g_mlook_lock; mlook_update(h); break;
         case ID_WIDESCREEN:
             /* The picture fills the window at once; the camera widens from the next area on. */
@@ -576,6 +625,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_INITMENUPOPUP: {
         /* The ticks: the volume and sensitivity now, mouse look on or off. */
         HMENU m = (HMENU)wp;
+        char inv[256];
+        EnableMenuItem(m, ID_INVITE, MF_BYCOMMAND | (mhfu_lobby_invite(inv, sizeof inv) != MHFU_INVITE_NONE ? MF_ENABLED : MF_GRAYED));
         const int vol = mhfu_audio_volume();
         for (int i = 0; i <= 10; i++)
             CheckMenuItem(m, ID_VOLUME + i, MF_BYCOMMAND | (vol == i * 10 ? MF_CHECKED : MF_UNCHECKED));
@@ -599,13 +650,17 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         update_title();
         if ((int)wp != 0) MessageBoxA(h, g_lobby_err, "Multiplayer", MB_OK | MB_ICONWARNING);
         else if ((int)lp) {
-            char code[8], text[200];
+            char code[8], text[600], inv[256];
             mhfu_lobby_code(code);
+            const int kind = mhfu_lobby_invite(inv, sizeof inv);
             snprintf(text, sizeof text,
-                     "Room %s is open%s.\n\nOther players find it under Join Server%s, or type %s there.\n"
-                     "Then go to the Gathering Hall as usual.", code, g_pass[0] ? " with a passcode" : "",
-                     g_pass[0] ? " and enter the passcode" : "", code);
-            MessageBoxA(h, text, "Multiplayer", MB_OK | MB_ICONINFORMATION);
+                     "Room %s is open%s.\n\nFriends you have played with find it under Join Server. "
+                     "The first time, send them the invite.%s\n"
+                     "Then go to the Gathering Hall as usual.\n\nCopy the invite now?", code, g_pass[0] ? " with a passcode" : "",
+                     kind == MHFU_INVITE_LAN ? "\n\nNo VPN is on: only players on this same network can join. For friends "
+                                               "elsewhere, turn on Tailscale and make the room again." : "");
+            if (MessageBoxA(h, text, "Multiplayer", MB_YESNO | MB_ICONINFORMATION) == IDYES)
+                SendMessageA(h, WM_COMMAND, ID_INVITE, 0);
         }
         return 0;
     }

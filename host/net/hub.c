@@ -329,6 +329,8 @@ static void room_fps(mhn_hub *h, int r) {
 
 /* ---- the session ---- */
 
+static void send_addrs(mhn_hub *h, client *c);
+
 static void hello(mhn_hub *h, client *c, const uint8_t *b, uint32_t len) {
     uint8_t w[4 + MHN_CODE_LEN];
     memset(w, 0, sizeof w);
@@ -412,6 +414,29 @@ static void hello(mhn_hub *h, client *c, const uint8_t *b, uint32_t len) {
     mac_str(c->mac, ms);
     logf_("hub: %s (%s, %s) is in room %s, %d member(s)", c->nick, ms, c->ip, h->rooms[r].code, members + 1);
     room_fps(h, r);
+    if (!h->open_rooms) send_addrs(h, c);
+}
+
+/* A room on a player's own device: who comes in learns where the others are, and they
+ * where that one is (MHN_ADDRS). Never on a relay. */
+static void send_addrs(mhn_hub *h, client *c) {
+    uint8_t mine[4], b[4 * (MHN_MAX_MEMBERS + 8)];
+    uint32_t ip, n = 0;
+    const int known = net_ip_parse(c->ip, &ip) && net_ip_private(ip);
+    if (known) mhn_put32(mine, ip);
+    for (int i = 0; i < h->ncl && n < MHN_MAX_MEMBERS; i++) {
+        client *o = h->cl[i];
+        uint32_t oip;
+        if (o == c || o->dead || o->room != c->room) continue;
+        if (known) send_frame(o, MHN_ADDRS, mine, 4);
+        if (net_ip_parse(o->ip, &oip) && net_ip_private(oip)) mhn_put32(b + 4 * n++, oip);
+    }
+    /* This device's own VPN address too: someone on the same Wi-Fi may play from elsewhere next time. */
+    net_local on[32];
+    const int k = known ? net_local_list(on, 32) : 0;
+    for (int i = 0; i < k && n < MHN_MAX_MEMBERS + 8; i++)
+        if (on[i].kind == NET_VPN && net_ip_private(on[i].ip)) mhn_put32(b + 4 * n++, on[i].ip);
+    if (n) send_frame(c, MHN_ADDRS, b, 4 * n);
 }
 
 static void send_list(mhn_hub *h, client *c) {

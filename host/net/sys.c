@@ -14,7 +14,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <iphlpapi.h>
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "advapi32.lib")
 #else
 #include <arpa/inet.h>
@@ -160,21 +162,79 @@ int net_udp_sendto(net_sock s, uint32_t ip, uint16_t port, const void *buf, int 
     return (int)sendto(s, (const char *)buf, len, 0, (struct sockaddr *)&a, sizeof a);
 }
 
-int net_udp_broadcast(net_sock s, uint16_t port, const void *buf, int len) {
-#ifndef _WIN32
-    /* 255.255.255.255 leaves by the default route only: a phone that is itself the hotspot
-     * sends it to mobile data, so each interface's own broadcast address gets it too. */
-    struct ifaddrs *list;
-    if (getifaddrs(&list) == 0) {
-        for (struct ifaddrs *i = list; i; i = i->ifa_next) {
-            if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_UP) ||
-                !(i->ifa_flags & IFF_BROADCAST) || (i->ifa_flags & IFF_LOOPBACK) || !i->ifa_broadaddr) continue;
-            net_udp_sendto(s, ntohl(((struct sockaddr_in *)i->ifa_broadaddr)->sin_addr.s_addr), port, buf, len);
-        }
-        freeifaddrs(list);
-    }
+#ifdef _WIN32
+static int has_word(const wchar_t *s, const wchar_t *const *words) {
+    for (; s && *s; s++)
+        for (int i = 0; words[i]; i++) if (!_wcsnicmp(s, words[i], wcslen(words[i]))) return 1;
+    return 0;
+}
+
+static int adapter_kind(const IP_ADAPTER_ADDRESSES *a) {
+    static const wchar_t *const vpn[] = { L"tailscale", L"zerotier", L"radmin", L"hamachi", L"wireguard", L"wintun", L"vpn", NULL };
+    static const wchar_t *const virt[] = { L"hyper-v", L"virtualbox", L"vmware", NULL };
+    if (has_word(a->Description, vpn) || has_word(a->FriendlyName, vpn)) return NET_VPN;
+    if (has_word(a->Description, virt)) return NET_OTHER;
+    return a->IfType == IF_TYPE_PPP || a->IfType == IF_TYPE_TUNNEL || a->IfType == IF_TYPE_PROP_VIRTUAL ? NET_VPN : NET_LAN;
+}
+#else
+static int starts_with(const char *s, const char *const *words) {
+    for (int i = 0; words[i]; i++) if (!strncmp(s, words[i], strlen(words[i]))) return 1;
+    return 0;
+}
 #endif
-    /* shortcut: Windows sends only the limited broadcast; add GetAdaptersAddresses if a PC hotspot host misses rooms. */
+
+int net_local_list(net_local *out, int max) {
+    int n = 0;
+#ifdef _WIN32
+    ULONG size = 32768;
+    IP_ADAPTER_ADDRESSES *list = NULL;
+    const ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    for (int tries = 0; tries < 3; tries++) {           /* the list may grow between two calls */
+        free(list);
+        list = (IP_ADAPTER_ADDRESSES *)malloc(size);
+        if (!list) return 0;
+        const ULONG r = GetAdaptersAddresses(AF_INET, flags, NULL, list, &size);
+        if (r == NO_ERROR) break;
+        if (r != ERROR_BUFFER_OVERFLOW || tries == 2) { free(list); return 0; }
+    }
+    for (int gateway = 1; gateway >= 0; gateway--)      /* those with a way out first */
+        for (const IP_ADAPTER_ADDRESSES *a = list; a; a = a->Next) {
+            if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+            if ((a->FirstGatewayAddress != NULL) != gateway) continue;
+            for (const IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u && n < max; u = u->Next) {
+                if (u->Address.lpSockaddr->sa_family != AF_INET) continue;
+                const uint32_t ip = ntohl(((const struct sockaddr_in *)u->Address.lpSockaddr)->sin_addr.s_addr);
+                const int bits = u->OnLinkPrefixLength;
+                out[n].ip = ip;
+                out[n].bcast = bits > 0 && bits < 31 ? ip | (0xFFFFFFFFu >> bits) : 0;
+                out[n++].kind = adapter_kind(a);
+            }
+        }
+    free(list);
+#else
+    static const char *const vpn[] = { "tun", "tailscale", "zt", "wg", "ham", NULL };
+    static const char *const other[] = { "rmnet", "ccmni", "docker", "br-", "virbr", "veth", NULL };
+    struct ifaddrs *list;
+    if (getifaddrs(&list) != 0) return 0;
+    for (const struct ifaddrs *i = list; i && n < max; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK)) continue;
+        const int bc = (i->ifa_flags & IFF_BROADCAST) && i->ifa_broadaddr;
+        out[n].ip = ntohl(((const struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr);
+        out[n].bcast = bc ? ntohl(((const struct sockaddr_in *)i->ifa_broadaddr)->sin_addr.s_addr) : 0;
+        out[n++].kind = starts_with(i->ifa_name, vpn) ? NET_VPN : bc && !starts_with(i->ifa_name, other) ? NET_LAN : NET_OTHER;
+    }
+    freeifaddrs(list);
+#endif
+    return n;
+}
+
+int net_udp_broadcast(net_sock s, uint16_t port, const void *buf, int len) {
+    /* 255.255.255.255 leaves by one network only: on a phone that is itself the hotspot, mobile
+     * data; on a PC with Radmin VPN, that (so rooms on the Wi-Fi were never found). So each
+     * network's own broadcast address gets it too. */
+    net_local on[32];
+    const int n = net_local_list(on, 32);
+    for (int i = 0; i < n; i++) if (on[i].bcast) net_udp_sendto(s, on[i].bcast, port, buf, len);
     return net_udp_sendto(s, 0xFFFFFFFFu, port, buf, len);
 }
 
@@ -251,6 +311,19 @@ int net_poll(const net_sock *socks, int n, uint8_t *ready, int timeout_ms) {
 
 void net_ip_str(uint32_t ip, char *out, size_t cap) {
     snprintf(out, cap, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+}
+
+int net_ip_parse(const char *s, uint32_t *ip) {
+    unsigned a, b, c, d;
+    char end;
+    if (sscanf(s, "%3u.%3u.%3u.%3u%c", &a, &b, &c, &d, &end) != 4 || a > 255 || b > 255 || c > 255 || d > 255) return 0;
+    *ip = a << 24 | b << 16 | c << 8 | d;
+    return 1;
+}
+
+int net_ip_private(uint32_t ip) {
+    return ip >> 24 == 10 || ip >> 20 == 0xAC1 || ip >> 16 == 0xC0A8 ||      /* home networks */
+           ip >> 22 == (100u << 2 | 1) || ip >> 24 == 26 || ip >> 24 == 25;  /* Tailscale, Radmin VPN, Hamachi */
 }
 
 /* ---- threads ---- */
@@ -351,6 +424,21 @@ uint64_t net_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+#endif
+}
+
+uint64_t net_now_us(void) {
+#ifdef _WIN32
+    LARGE_INTEGER count, freq;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&count);
+    /* Whole seconds apart from the rest: count * 1000000 would overflow. */
+    const uint64_t c = (uint64_t)count.QuadPart, hz = (uint64_t)freq.QuadPart;
+    return c / hz * 1000000u + c % hz * 1000000u / hz;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 #endif
 }
 

@@ -134,6 +134,24 @@ static void post_local(int event, int error) {
     }
 }
 
+/* A line for every link (PTP) made or closed, always in the log: a quest has
+ * one between each two hunters, and the game puts a hunter out without a word.
+ * The seconds are the game's clock, which its time-outs count. */
+static void log_ptp(int id, const char *what) {
+    mhn_ptp_stat st;
+    if (mhn_ptp_stat_of(id, &st) != 0) return;
+    printf("adhoc: %.1f s: link %d with %02X:%02X (port %u to %u) %s\n", (double)guest_time_us() / 1e6, id,
+           st.paddr[4], st.paddr[5], (unsigned)st.lport, (unsigned)st.pport, what);
+}
+
+static void close_ptp(int id) {
+    mhn_ptp_stat st;
+    if (mhn_ptp_stat_of(id, &st) == 0 && st.state != MHN_PTP_LISTEN)
+        log_ptp(id, st.state != MHN_PTP_ESTABLISHED ? "given up, never connected"
+                    : st.peer_closed ? "closed, by the other side first" : "closed by this game");
+    mhn_ptp_close(id);
+}
+
 static int online(void) { return mhn_client_online(); }
 
 /* ---- sceNet / sceWlanDrv ---- */
@@ -173,7 +191,7 @@ static void hle_AdhocInit(void) {
 static void hle_AdhocTerm(void) {
     for (int i = 1; i <= MHN_MAX_SOCKETS; i++) {
         if (mhn_socket_kind(i) == 1) mhn_pdp_delete(i);
-        else if (mhn_socket_kind(i) == 2) mhn_ptp_close(i);
+        else if (mhn_socket_kind(i) == 2) close_ptp(i);
     }
     g_adhoc_inited = 0;
     psp_ret(0);
@@ -302,10 +320,11 @@ static void hle_PtpConnect(void) {
     if (!g_adhoc_inited) { psp_ret(ADHOC_NOT_INITIALIZED); return; }
     if (mhn_socket_kind(id) != 2) { psp_ret(ADHOC_INVALID_SOCKET_ID); return; }
     int st = mhn_ptp_connect(id);
-    if (st == MHN_PTP_ESTABLISHED) { psp_ret(0); return; }
+    if (st == MHN_PTP_ESTABLISHED) { log_ptp(id, "connected"); psp_ret(0); return; }
     if (st == MHN_PTP_LISTEN) { psp_ret(ADHOC_INVALID_SOCKET_ID); return; }
     if (nonblock) { psp_ret(ADHOC_WOULD_BLOCK); return; }
     int r = wait_for(ptp_connected, id, timeout);
+    if (r == 1) log_ptp(id, "connected");
     psp_ret(r == 1 ? 0 : r < 0 ? ADHOC_INVALID_SOCKET_ID : ADHOC_TIMEOUT);
 }
 
@@ -340,6 +359,7 @@ static void hle_PtpAccept(void) {
     if (g_accept_id < 0) { psp_ret(ADHOC_INVALID_SOCKET_ID); return; }
     if (mac_at) write_mac(mac_at, g_accept_mac);
     if (port_at) psp_write16(port_at, g_accept_port);
+    log_ptp(g_accept_id, "accepted");
     psp_ret((uint32_t)g_accept_id);
 }
 
@@ -390,7 +410,7 @@ static void hle_PtpRecv(void) {
 static void hle_PtpClose(void) {
     int id = (int)psp_arg(0);
     if (mhn_socket_kind(id) != 2) { psp_ret(ADHOC_INVALID_SOCKET_ID); return; }
-    mhn_ptp_close(id);
+    close_ptp(id);
     psp_ret(0);
 }
 

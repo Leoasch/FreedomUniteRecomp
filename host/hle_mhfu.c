@@ -175,15 +175,11 @@ static vtimer *find_vt(uint32_t uid) {
     return (i < MAX_VTIMERS && g_vt[i].used) ? &g_vt[i] : NULL;
 }
 
+uint64_t net_now_us(void);   /* net/sys.h, not included: windows.h has a LANG_ENGLISH of its own */
+
 uint64_t mhfu_clock_us(void) {
-    struct timespec ts;
-#ifdef _WIN32
-    timespec_get(&ts, TIME_UTC);
-#else
-    clock_gettime(CLOCK_REALTIME, &ts);
-#endif
     static uint64_t start;
-    uint64_t t = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+    const uint64_t t = net_now_us();
     if (!start) start = t;
     return t - start;
 }
@@ -665,6 +661,12 @@ static void hle_USec2SysClockWide(void) {
     psp_ret(psp_arg(0));
     psp_cpu.r[PSP_REG_V1] = 0;
 }
+/* The time since start, on the host's clock like the VTimers above: psprecomp
+ * returns its virtual one, 7 to 9 times real time on a PC. MHFU counts its
+ * network time-outs on this. A hunter not heard from for 20 s, or 60 s in
+ * making the links or in a loading screen, is put out of the quest: that came
+ * after 2 and 7 real seconds, sooner than a slow load ends. */
+static void hle_GetSystemTimeWide(void) { ret64(mhfu_clock_us()); }
 
 void mhfu_hle_register(const char *overlay_dir) {
     snprintf(g_ovl_dir, sizeof g_ovl_dir, "%s", overlay_dir ? overlay_dir : "");
@@ -673,6 +675,7 @@ void mhfu_hle_register(const char *overlay_dir) {
     psp_hle_register(0xBA6B92E2, "ThreadManForUser", "sceKernelSysClock2US",      hle_SysClock2US);
     psp_hle_register(0x110DEC9A, "ThreadManForUser", "sceKernelUSec2SysClock",     hle_USec2SysClock);
     psp_hle_register(0xC8CD158C, "ThreadManForUser", "sceKernelUSec2SysClockWide", hle_USec2SysClockWide);
+    psp_hle_register(0x82BC5777, "ThreadManForUser", "sceKernelGetSystemTimeWide", hle_GetSystemTimeWide);
     psp_hle_register(0x3E0271D3, "sceSuspendForUser", "sceKernelVolatileMemLock",    volatile_lock);
     psp_hle_register(0xA14F40B2, "sceSuspendForUser", "sceKernelVolatileMemTryLock", volatile_lock);
     psp_hle_register(0xA569E425, "sceSuspendForUser", "sceKernelVolatileMemUnlock",  hle_VolatileMemUnlock);

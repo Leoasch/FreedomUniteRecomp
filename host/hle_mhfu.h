@@ -26,7 +26,8 @@ void mhfu_hunter_trace_frame(unsigned ax, unsigned ay, uint32_t buttons);
 /* VTimer handler calls so far: MHFU's frame clock is one. */
 uint64_t mhfu_vtimer_fired(void);
 
-/* Host monotonic microseconds since the first call: the clock VTimers count. */
+/* Host monotonic microseconds since the first call: the clock VTimers count,
+ * and the one the game reads (sceKernelGetSystemTimeWide). */
 uint64_t mhfu_clock_us(void);
 
 #endif

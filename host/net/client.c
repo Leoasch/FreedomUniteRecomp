@@ -81,6 +81,10 @@ static struct {
     volatile int rtt_ms;         /* the round trip to the hub, smoothed; -1 not known */
     int fps;                     /* what this player can play at (told to the hub) */
     volatile int room_fps;       /* the room's, from the hub; 0 not known */
+
+    uint32_t known[MHN_KNOWN_MAX];   /* players' addresses, newest first */
+    int nknown, known_new;
+    void (*on_known)(void);
 } g;
 
 /* Datagrams in, read by the game, dropped; and how long the read ones waited. */
@@ -272,6 +276,36 @@ static void chat_push(const uint8_t *nick, const uint8_t *text, uint32_t n, int 
     g.nchat++;
 }
 
+/* To the front of the known addresses; under g.lock. 1 if it was not there already. */
+static int know(uint32_t ip) {
+    if (!ip || ip >> 24 == 127 || (g.nknown && g.known[0] == ip)) return 0;
+    int i = 0;
+    while (i < g.nknown && g.known[i] != ip) i++;
+    if (i == g.nknown) { if (g.nknown < MHN_KNOWN_MAX) g.nknown++; else i--; }
+    memmove(g.known + 1, g.known, (size_t)i * sizeof g.known[0]);
+    g.known[0] = ip;
+    return 1;
+}
+
+int mhn_client_know(uint32_t ip) {
+    ensure_locks();
+    net_lock(g.lock);
+    const int r = know(ip);
+    net_unlock(g.lock);
+    return r;
+}
+
+int mhn_client_known(uint32_t *out, int max) {
+    ensure_locks();
+    net_lock(g.lock);
+    const int n = g.nknown < max ? g.nknown : max;
+    memcpy(out, g.known, (size_t)n * sizeof *out);
+    net_unlock(g.lock);
+    return n;
+}
+
+void mhn_client_on_known(void (*fn)(void)) { g.on_known = fn; }
+
 /* Right after WELCOME the hub names everyone already in the room, as MEMBER
  * frames like any other; for this long they are not "joined" news. */
 #define MEMBERS_SETTLE_MS 1500
@@ -338,6 +372,10 @@ static void on_frame(int type, const uint8_t *b, uint32_t len) {
     case MHN_CHAT:
         if (len > 6 + MHN_NICK_LEN) chat_push(b + 6, b + 6 + MHN_NICK_LEN, len - 6 - MHN_NICK_LEN, 0);
         break;
+    case MHN_ADDRS:
+        for (uint32_t i = 0; i + 4 <= len && i < 4 * MHN_KNOWN_MAX; i += 4)
+            if (net_ip_private(mhn_get32(b + i))) g.known_new |= know(mhn_get32(b + i));
+        break;
     default:
         break;
     }
@@ -372,7 +410,10 @@ static void reader(void *arg) {
             on_frame(buf[off + 4], buf + off + 5, fl - 1);
             off += 4 + fl;
         }
+        const int met = g.known_new;
+        g.known_new = 0;
         net_unlock(g.lock);
+        if (met && g.on_known) g.on_known();
         memmove(buf, buf + off, len - off);
         len -= off;
     }
@@ -496,6 +537,15 @@ int mhn_client_members(mhn_peer *out, int max) {
     return n;
 }
 
+/* A question to every hub in reach: this network's, this machine's, and the players' met before. */
+static void ask_hubs(net_sock u, const void *q, int len) {
+    uint32_t known[MHN_KNOWN_MAX];
+    const int n = mhn_client_known(known, MHN_KNOWN_MAX);
+    net_udp_broadcast(u, MHN_PORT, q, len);
+    net_udp_sendto(u, 0x7F000001u, MHN_PORT, q, len);
+    for (int i = 0; i < n; i++) net_udp_sendto(u, known[i], MHN_PORT, q, len);
+}
+
 int mhn_lan_find(const char *code, char *host, int host_cap, uint16_t *port, int timeout_ms) {
     if (net_sys_init() != 0) return -1;
     net_sock u = net_udp_bind(0);
@@ -508,8 +558,7 @@ int mhn_lan_find(const char *code, char *host, int host_cap, uint16_t *port, int
     int found = -1;
     while (found != 0 && net_now_ms() < until) {
         if (net_now_ms() >= next_send) {
-            net_udp_broadcast(u, MHN_PORT, q, sizeof q);
-            net_udp_sendto(u, 0x7F000001u, MHN_PORT, q, sizeof q);   /* a hub on this machine */
+            ask_hubs(u, q, sizeof q);
             next_send = net_now_ms() + 300;
         }
         uint8_t ready;
@@ -563,8 +612,7 @@ int mhn_lan_list(mhn_room_info *out, int max, int timeout_ms) {
     while (net_now_ms() < until) {
         if (net_now_ms() >= next_send) {
             sent = net_now_ms();
-            net_udp_broadcast(u, MHN_PORT, q, sizeof q);
-            net_udp_sendto(u, 0x7F000001u, MHN_PORT, q, sizeof q);   /* a hub on this machine */
+            ask_hubs(u, q, sizeof q);
             next_send = net_now_ms() + 300;
         }
         uint8_t ready;

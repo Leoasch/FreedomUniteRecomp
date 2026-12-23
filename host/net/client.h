@@ -73,6 +73,16 @@ int  mhn_lan_list(mhn_room_info *out, int max, int timeout_ms);
 /* The rooms on one hub (a relay): how many were written, -1 if unreachable. */
 int  mhn_hub_list(const char *host, uint16_t port, mhn_room_info *out, int max, int timeout_ms);
 
+/* Players met before, by address, newest first: mhn_lan_find and mhn_lan_list ask each of
+ * them too, so their rooms are found over a VPN that carries no broadcast. The others in a
+ * player's own room are added as the hub names them (MHN_ADDRS). */
+#define MHN_KNOWN_MAX 16
+/* 1 if it was not the newest already. */
+int  mhn_client_know(uint32_t ip);
+int  mhn_client_known(uint32_t *out, int max);
+/* Called, from the reader's thread, after the hub named someone new. */
+void mhn_client_on_known(void (*fn)(void));
+
 /* ---- the room's chat ---- */
 
 /* Send a line (UTF-8, cut to MHN_CHAT_MAX bytes) to everyone else in the room.

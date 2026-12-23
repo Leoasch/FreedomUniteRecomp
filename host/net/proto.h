@@ -78,6 +78,11 @@ enum {
      * game's own netcode goes by frames. A player who never says counts as 30. */
     MHN_FPS = 33,           /* c->h: u8 the frame rate this player can play at (30 or 60) */
     MHN_ROOM_FPS = 34,      /* h->c: u8 the room's frame rate, char nick[128] of the slowest player (or "") */
+
+    /* Where the others in the room are, so that any of them can be asked for a room next
+     * time without a broadcast (a VPN often carries none). Only from a hub inside a
+     * player's game, and only net_ip_private addresses. Older games ignore it. */
+    MHN_ADDRS = 35,         /* h->c: n x u32 IPv4 */
 };
 
 #define MHN_CHAT_MAX     200           /* bytes of one message */
