@@ -32,6 +32,18 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 `scripts\release.ps1` builds the release APK (and the Windows zip) into
 `release\v<version>\`.
 
+### On Linux (Ubuntu), without a Windows PC
+
+`ANDROID_HOME` points at the SDK, with `platforms;android-35`, `build-tools;34.0.0`,
+`ndk;27.0.12077973` and `cmake;3.22.1`; packages: `git build-essential cmake ninja-build
+python3 p7zip-full openjdk-21-jdk`. FFmpeg 7.1.1's source goes in `deps/ffmpeg-src`.
+
+```bash
+python3 scripts/setup-linux.py --iso GAME.iso --eboot ULES01213_EBOOT.BIN
+bash scripts/build-ffmpeg-android.sh
+cd android && bash gradlew assembleRelease
+```
+
 ## The game's files
 
 Put the ISO, the decrypted EBOOT (`ULES01213_EBOOT.BIN`) and the PSP's `.pgf`

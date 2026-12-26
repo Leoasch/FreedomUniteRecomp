@@ -6,7 +6,7 @@
 # aom_film_grain.c, which only the HEVC parts build)
 # (include/, lib/), where CMakeLists.txt looks on Android. LGPL, no programs.
 #
-# Run from Git Bash on Windows (the NDK's own clang and make do the work):
+# Run on Linux, or from Git Bash on Windows (the NDK's own clang and make do the work):
 #   scripts/build-ffmpeg-android.sh [path/to/ffmpeg-source]
 #   ABI=armeabi-v7a scripts/build-ffmpeg-android.sh   (32-bit, into deps/ffmpeg-android-armeabi-v7a)
 # The source defaults to deps/ffmpeg-src (FFmpeg 7.1.1, the same as the
@@ -23,15 +23,17 @@ case "$abi" in
     *) echo "unknown ABI $abi"; exit 1 ;;
 esac
 out="$repo/deps/ffmpeg-android$suffix"
-ndk="${ANDROID_NDK:-$LOCALAPPDATA/Android/Sdk/ndk/27.0.12077973}"
+host=windows-x86_64 exe=.exe sdk="${ANDROID_HOME:-${LOCALAPPDATA:-}/Android/Sdk}"
+if [ "$(uname -s)" = Linux ]; then host=linux-x86_64 exe="" sdk="${ANDROID_HOME:-$HOME/Android/Sdk}"; fi
+ndk="${ANDROID_NDK:-$sdk/ndk/27.0.12077973}"
 ndk="$(cygpath -u "$ndk" 2>/dev/null || echo "$ndk")"
 api=26
-tc="$ndk/toolchains/llvm/prebuilt/windows-x86_64"
-make="$ndk/prebuilt/windows-x86_64/bin/make.exe"
+tc="$ndk/toolchains/llvm/prebuilt/$host"
+make="$ndk/prebuilt/$host/bin/make$exe"
 target="$triple$api"
 
 [ -f "$src/configure" ] || { echo "no FFmpeg source in $src"; exit 1; }
-[ -x "$tc/bin/clang.exe" ] || { echo "no NDK clang in $tc"; exit 1; }
+[ -x "$tc/bin/clang$exe" ] || { echo "no NDK clang in $tc"; exit 1; }
 
 build="$repo/deps/ffmpeg-android-build$suffix"
 # Emptied rather than removed: Windows will not remove a folder a shell is in.
@@ -39,16 +41,19 @@ mkdir -p "$build" && rm -rf "${build:?}"/* && mkdir -p "$build/tmp" && cd "$buil
 # configure's scratch files: Git Bash inherits a Windows TEMP it cannot use.
 export TMPDIR="$build/tmp"
 
+# The tools FFmpeg runs while it builds: Linux has a compiler of its own for them.
+hostcc=(--host-cc="$tc/bin/clang$exe" --host-cflags="--target=$target --sysroot=$tc/sysroot"
+        --host-ldflags="--target=$target --sysroot=$tc/sysroot")
+[ -n "$exe" ] || hostcc=(--host-cc=gcc)
+
 "$src/configure" \
     --prefix="$out" \
     --target-os=android --arch=$arch --cpu=$cpu --enable-cross-compile \
-    --cc="$tc/bin/clang.exe" --cxx="$tc/bin/clang++.exe" --ld="$tc/bin/clang.exe" \
-    --ar="$tc/bin/llvm-ar.exe" --nm="$tc/bin/llvm-nm.exe" --ranlib="$tc/bin/llvm-ranlib.exe" \
-    --strip="$tc/bin/llvm-strip.exe" \
+    --cc="$tc/bin/clang$exe" --cxx="$tc/bin/clang++$exe" --ld="$tc/bin/clang$exe" \
+    --ar="$tc/bin/llvm-ar$exe" --nm="$tc/bin/llvm-nm$exe" --ranlib="$tc/bin/llvm-ranlib$exe" \
+    --strip="$tc/bin/llvm-strip$exe" \
     --sysroot="$tc/sysroot" \
-    --host-cc="$tc/bin/clang.exe" \
-    --host-cflags="--target=$target --sysroot=$tc/sysroot" \
-    --host-ldflags="--target=$target --sysroot=$tc/sysroot" \
+    "${hostcc[@]}" \
     --extra-cflags="--target=$target $abicflags -O2 -fPIC" \
     --extra-ldflags="--target=$target" \
     --enable-static --disable-shared --enable-pic \
@@ -61,7 +66,7 @@ export TMPDIR="$build/tmp"
 
 # The NDK's make is a Windows program: it needs E:/... where configure wrote
 # Git Bash's /e/... paths.
-for p in "$repo" "$ndk"; do
+[ -z "$exe" ] || for p in "$repo" "$ndk"; do
     win="$(cygpath -m "$p")"
     sed -i "s#$p#$win#g" Makefile ffbuild/config.mak
 done
