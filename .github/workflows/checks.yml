@@ -1,0 +1,52 @@
+# The parts of the port that hold no game code: the runtime's scheduler and the
+# room network. Built and tested on Linux, then compiled for Android (arm64).
+# It cannot make the APK: that needs the C recompiled from your own EBOOT (work/),
+# which is never in the repository. android-apk.yml does, on your own PC.
+name: Checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      # By name: build-all/ has submodule entries without an address, on which
+      # "submodules: true" stops.
+      - name: psprecomp
+        run: git submodule update --init --depth 1 psprecomp
+
+      - name: Apply the psprecomp patches the submodule does not have yet
+        run: |
+          for p in patches/psprecomp/*.patch; do
+            n=$(basename "$p" | cut -c1-4)
+            if [ "$((10#$n))" -ge 50 ]; then git -C psprecomp apply --ignore-whitespace "$PWD/$p"; echo "$p"; fi
+          done
+
+      - name: Runtime tests
+        run: |
+          cmake -S psprecomp -B out/rt -DPSPRECOMP_REAL_THREADS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build out/rt -j"$(nproc)"
+          ctest --test-dir out/rt --output-on-failure
+
+      - name: Room network, near and far from the hub
+        run: |
+          gcc -O2 -std=gnu11 -Ihost tools/mhfu_groupcheck.c host/net/*.c -lpthread -o out/groupcheck
+          for ms in 0 5 60 200; do echo "== $ms ms"; ./out/groupcheck "$ms"; done
+
+      - name: Compile for Android
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          cmake -S psprecomp -B out/android -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DPSPRECOMP_REAL_THREADS=ON
+          cmake --build out/android -j"$(nproc)" --target psprecomp
+          cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          "$cc" -std=gnu11 -Wall -fsyntax-only -Ihost -Ipsprecomp/include host/adhoc.c host/lobby.c host/net/*.c

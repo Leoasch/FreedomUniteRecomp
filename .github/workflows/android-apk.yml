@@ -1,0 +1,101 @@
+# The APK, built on your own Windows PC (a self-hosted runner), started by hand:
+# Actions > Android APK > Run workflow. GitHub's machines cannot build it: the C
+# recompiled from your EBOOT is only on your PC, and must not be uploaded. For the
+# same reason the APK is left on the PC and not attached to the run.
+#
+# Once:
+#   1. Settings > Actions > Runners > New self-hosted runner (Windows). Start it with
+#      run.cmd, as your own user, not as a service: a service has another debug key,
+#      and its APK would not install over yours.
+#   2. Settings > Secrets and variables > Actions > Variables: MHFU_FOLDER, the folder
+#      where you build now (it has work\gen and deps\ffmpeg-android).
+#   3. JAVA_HOME (a JDK 17 to 21) and ANDROID_HOME set in Windows.
+#
+# This repository is public. A pull request from a stranger can bring a workflow that
+# asks for your runner, and so runs on your PC: in Settings > Actions > General ask
+# for approval for ALL external contributors, and run run.cmd only while you build.
+name: Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      region:
+        description: Which release of the game
+        type: choice
+        options: [EU, US, JP, FUC, ALL]
+        default: EU
+
+permissions:
+  contents: read
+
+concurrency: android-apk
+
+jobs:
+  apk:
+    if: github.actor == github.repository_owner
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: powershell
+    env:
+      MHFU_FOLDER: ${{ vars.MHFU_FOLDER }}
+      REGION: ${{ inputs.region }}
+    steps:
+      # Not actions/checkout: with the last run's files there it asks git about every
+      # submodule, and build-all/ has entries without an address, which is an error.
+      # What git does not track (the last build's objects) stays, for a faster build.
+      - name: Sources
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          if (-not (Test-Path .git)) { git init -q . }
+          git fetch -q --depth 1 "https://x-access-token:$env:TOKEN@github.com/$env:GITHUB_REPOSITORY" $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw "could not fetch $env:GITHUB_SHA" }
+          git checkout -q --force --detach FETCH_HEAD
+          if ($LASTEXITCODE) { throw "could not check out the sources" }
+          git submodule update --init --force --depth 1 psprecomp
+          if ($LASTEXITCODE) { throw "could not get psprecomp" }
+
+      - name: Recompiled code and FFmpeg from this PC
+        run: |
+          if (-not $env:MHFU_FOLDER) { throw "set the repository variable MHFU_FOLDER" }
+          $subs = @{ EU = @(""); US = @("\us"); JP = @("\jp"); FUC = @("\fuc"); ALL = @("", "\us", "\jp", "\fuc") }[$env:REGION]
+          $dirs = @("deps\ffmpeg-android")
+          foreach ($s in $subs) {
+            if (Test-Path "$env:MHFU_FOLDER\work$s\gen\*.c") { $dirs += "work$s\gen", "work$s\gen_ovl" }
+            elseif ($env:REGION -ne "ALL") { throw "no recompiled code in $env:MHFU_FOLDER\work$s\gen: run scripts\setup.ps1 there first" }
+          }
+          foreach ($d in $dirs) {
+            if (-not (Test-Path "$env:MHFU_FOLDER\$d")) { throw "$env:MHFU_FOLDER\$d is missing" }
+            robocopy "$env:MHFU_FOLDER\$d" $d /MIR /NFL /NDL /NJH /NP
+            if ($LASTEXITCODE -ge 8) { throw "could not copy $d" }
+          }
+          exit 0
+
+      - name: Apply the psprecomp patches the submodule does not have yet
+        run: |
+          git -C psprecomp checkout -- .
+          if ($LASTEXITCODE) { exit 1 }
+          foreach ($p in Get-ChildItem patches\psprecomp\*.patch | Sort-Object Name) {
+            if ([int]$p.Name.Substring(0, 4) -lt 50) { continue }
+            git -C psprecomp apply --ignore-whitespace $p.FullName
+            if ($LASTEXITCODE) { throw "could not apply $($p.Name)" }
+            Write-Host $p.Name
+          }
+
+      - name: Build
+        working-directory: android
+        run: |
+          .\gradlew.bat assembleRelease "-Pmhfu.region=$env:REGION" --no-daemon
+          exit $LASTEXITCODE
+
+      - name: Leave the APK on this PC
+        run: |
+          $to = Join-Path $env:MHFU_FOLDER "release\actions"
+          New-Item -ItemType Directory -Force $to | Out-Null
+          $apk = Get-ChildItem android\app\build\outputs\apk\release\*.apk | Select-Object -First 1
+          if (-not $apk) { throw "no APK was made" }
+          $out = Join-Path $to "mhfu-$env:REGION-run$env:GITHUB_RUN_NUMBER.apk"
+          Copy-Item $apk.FullName $out
+          "APK: ``$out``" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY

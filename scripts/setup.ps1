@@ -120,7 +120,15 @@ $patches = @(Get-ChildItem (Join-Path $repo "patches\psprecomp\*.patch") -ErrorA
 $ErrorActionPreference = 'Continue'
 $head = (git -C $psprecomp rev-parse --short=7 HEAD).Trim()
 if ($patches.Count -and $head -ne $upstream) {
-    Step "psprecomp is at $head, not upstream ${upstream}: patches taken as committed, not applied"
+    Step "psprecomp is at $head, not upstream ${upstream}: patches up to 0049 taken as committed, not applied"
+    # 0050 and later are not in the commit the submodule names. On again from an earlier setup: left alone.
+    foreach ($p in $patches | Where-Object { [int]$_.Name.Substring(0, 4) -ge 50 }) {
+        git -C $psprecomp apply --reverse --check --ignore-whitespace $p.FullName 2>$null
+        if ($LASTEXITCODE -eq 0) { Write-Host "  $($p.Name) (already applied)"; continue }
+        git -C $psprecomp apply --ignore-whitespace $p.FullName
+        if ($LASTEXITCODE) { throw "could not apply $($p.Name)" }
+        Write-Host "  $($p.Name)"
+    }
 } elseif ($patches.Count) {
     Step "Applying $($patches.Count) psprecomp patch(es)"
     git -C $psprecomp checkout -- .

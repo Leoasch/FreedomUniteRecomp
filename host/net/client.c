@@ -63,6 +63,8 @@ static struct {
     int nmembers;
 
     int in_group;
+    int asked;                   /* CTL_CONNECTs the hub has not answered yet */
+    int stale;                   /* ... how many of those the game has left since */
     char group[MHN_GROUP_LEN];
     uint8_t bssid[6];
     mhn_peer peers[MAX_PEERS];
@@ -328,6 +330,10 @@ static void on_frame(int type, const uint8_t *b, uint32_t len) {
         break;
     case MHN_CTL_CONNECTED:
         if (len < MHN_GROUP_LEN + 6) break;
+        if (g.asked) g.asked--;
+        /* The answer to a connect the game has disconnected from meanwhile: the
+         * hub reads both in order, so it has this player out of the group. */
+        if (g.stale) { g.stale--; break; }
         memcpy(g.group, b, MHN_GROUP_LEN);
         memcpy(g.bssid, b + MHN_GROUP_LEN, 6);
         g.in_group = 1;
@@ -476,6 +482,7 @@ int mhn_client_start(const char *host, uint16_t port, int create, const char *co
     g.code[MHN_CODE_LEN - 1] = 0;
     g.nmembers = g.npeers = g.nscan = g.nev = g.nchat = 0;
     g.in_group = 0;
+    g.asked = g.stale = 0;
     g.online_ms = net_now_ms();
     g.rtt_ms = -1;
     g.room_fps = 0;
@@ -700,13 +707,23 @@ int mhn_chat_next(char *nick, int nick_cap, char *text, int text_cap, int *joine
     return got;
 }
 
-void mhn_ctl_connect(const char group[MHN_GROUP_LEN]) { send_frame(MHN_CTL_CONNECT, group, MHN_GROUP_LEN); }
+void mhn_ctl_connect(const char group[MHN_GROUP_LEN]) {
+    ensure_locks();
+    net_lock(g.lock);
+    g.asked++;                           /* before the send: the answer may beat the next line */
+    net_unlock(g.lock);
+    if (send_frame(MHN_CTL_CONNECT, group, MHN_GROUP_LEN) == 0) return;
+    net_lock(g.lock);
+    if (g.asked) g.asked--;
+    net_unlock(g.lock);
+}
 
 void mhn_ctl_disconnect(void) {
     ensure_locks();
     send_frame(MHN_CTL_DISCONNECT, NULL, 0);
     net_lock(g.lock);
-    int was = g.in_group;
+    int was = g.in_group || g.asked > g.stale;   /* in it, or on the way in */
+    g.stale = g.asked;
     g.in_group = 0;
     g.npeers = 0;
     if (was) push_event(MHN_EV_DISCONNECT, 0);

@@ -538,7 +538,7 @@ int mhfu_adhoc_in_group(void) { return g_state == ST_CONNECTED; }
 
 static void connect_group(const char group[MHN_GROUP_LEN]) {
     memcpy(g_group, group, MHN_GROUP_LEN);
-    if (online()) mhn_ctl_connect(g_group);
+    if (online()) { g_local_group = 0; mhn_ctl_connect(g_group); }
     else { g_local_group = 1; post_local(EV_CONNECT, 0); }
 }
 
@@ -744,10 +744,14 @@ static void hle_CtlGetAdhocId(void) {
 enum { NC_NONE, NC_INIT, NC_RUNNING, NC_FINISHED, NC_SHUTDOWN };
 enum { NC_CONNECT_ADHOC = 2, NC_CREATE_ADHOC = 4, NC_JOIN_ADHOC = 5 };
 #define UTILITY_INVALID_STATUS 0x80110001u
+/* The room answers a connect in one round trip: past this it never will, and
+ * the game stood at the hall's door for ever. */
+#define NC_TIMEOUT_US          15000000u
 #define NC_RESULT_FAILED       1u   /* common.result for an action not done here */
 
 static int      g_nc_status;
 static uint32_t g_nc_param;
+static uint64_t g_nc_since;         /* when it opened, mhfu_clock_us */
 static int      g_nc_adhoc;         /* this dialog is joining a group */
 
 static void hle_NetconfInitStart(void) {
@@ -761,6 +765,7 @@ static void hle_NetconfInitStart(void) {
     if (adhoc) for (int i = 0; i < MHN_GROUP_LEN; i++) group[i] = (char)psp_read8(adhoc + (uint32_t)i);
     g_nc_param = p;
     g_nc_status = NC_INIT;
+    g_nc_since = mhfu_clock_us();
     g_nc_adhoc = action == NC_CONNECT_ADHOC || action == NC_CREATE_ADHOC || action == NC_JOIN_ADHOC;
     printf("netconf: action %d, group \"%s\"%s\n", action, group, g_nc_adhoc ? "" : " (not an ad hoc action)");
     if (g_nc_adhoc) {
@@ -775,6 +780,13 @@ static void hle_NetconfGetStatus(void) {
     if (s == NC_INIT) g_nc_status = NC_RUNNING;
     else if (s == NC_RUNNING && (!g_nc_adhoc || g_state == ST_CONNECTED)) {
         psp_write32(g_nc_param + 28, g_nc_adhoc ? 0 : NC_RESULT_FAILED);   /* common.result */
+        printf("netconf: done after %.2f s\n", (double)(mhfu_clock_us() - g_nc_since) / 1e6);
+        g_nc_status = NC_FINISHED;
+    } else if (s == NC_RUNNING && ((!g_local_group && !online()) || mhfu_clock_us() - g_nc_since > NC_TIMEOUT_US)) {
+        printf("netconf: given up after %.2f s, %s\n", (double)(mhfu_clock_us() - g_nc_since) / 1e6,
+               online() ? "the room did not answer" : "not in the room any more");
+        if (online()) mhn_ctl_disconnect();
+        psp_write32(g_nc_param + 28, NC_RESULT_FAILED);
         g_nc_status = NC_FINISHED;
     } else if (s == NC_SHUTDOWN) g_nc_status = NC_NONE;
     psp_ret((uint32_t)s);
