@@ -22,6 +22,10 @@ mode.
     instruction. The host writes and removes the words (host/mods.c), whose
     data this script also writes, into work/gen_ovl/mods_builtin.c.
 
+  - Change equipment in the Gathering Hall (host/hall_equip.c, FUComplete): four
+    calls of the hall's code get the host's before or around them. Every
+    version of lobby_task must have all four, or this stops.
+
 A patch applies only where the generated comment still shows the original
 instruction. Idempotent: a file already patched is left alone.
 """
@@ -43,6 +47,15 @@ WIDESCREEN = [
     (0x08812AC8, "ori", "$v0, $v0, 0xE1E2", "r_v0 = r_v0 | 0xE1E2u;", "r_v0 = mhfu_mod_aspect(r_v0);"),
     (0x08812BC0, "ori", "$v0, $v0, 0xE1E2", "r_v0 = r_v0 | 0xE1E2u;", "r_v0 = mhfu_mod_aspect(r_v0);"),
 ]
+# The hall (lobby_task, JP/FUC addresses): (address, its jal's target, C before the call, C after it)
+HALL = [
+    (0x09AA8DF0, 0x09AD7930, "r_a1 = mhfu_hall_box(r_a1);", None),             # the Item Box's init(menu, farm)
+    (0x09A67420, 0x09A77B38, "mhfu_hall_town(r_s0); mhfu_hall_rebuild_begin(r_a0);", "mhfu_hall_rebuild_end();"),   # the load queue's frame, in the hall
+    (0x09A7388C, 0x09A77B38, "mhfu_hall_town(r_s0); mhfu_hall_rebuild_begin(r_a0);", "mhfu_hall_rebuild_end();"),   # ... and in the village
+    (0x09A73A30, 0x09A745C0, "mhfu_hall_depart(r_a0);", None),                 # the hall closing for an online quest
+]
+HALL_PROTO = ("unsigned mhfu_hall_box(unsigned); void mhfu_hall_rebuild_begin(unsigned); "
+              "void mhfu_hall_rebuild_end(void); void mhfu_hall_depart(unsigned); void mhfu_hall_town(unsigned);   " + MARK + "\n")
 # Instructions whose C is not a plain statement: never copied as a delay slot.
 BRANCHES = {"beq", "bne", "beql", "bnel", "blez", "bgtz", "blezl", "bgtzl", "bltz", "bgez", "bltzl", "bgezl",
             "bltzal", "bgezal", "j", "jal", "jr", "jalr", "bc1t", "bc1f", "bc1tl", "bc1fl", "bvt", "bvf", "bvtl", "bvfl",
@@ -84,6 +97,37 @@ def delay_lines(lines, i):
     return out
 
 
+def hall_edits(path, lines, at):
+    edits = []
+    for addr, target, before, after in HALL:
+        e = at.get(addr)
+        if not e or e[1] != "jal" or e[2] != "0x%08X" % target:
+            continue
+        ra = "r_ra = 0x%08Xu;" % (addr + 8)          # after the delay slot, before the call
+        end = "PSP_CALL_END(0x%08Xu);" % (addr + 8)
+        block = [l.strip() for l in lines[e[0]:e[0] + 12]]
+        if ra not in block or end not in block:
+            continue
+        edits.append((e[0] + block.index(ra), "before", before))
+        if after:
+            edits.append((e[0] + block.index(end), "after", after))
+    return edits
+
+
+def check_hall(ovl_dir):
+    """Every version of lobby_task in the build has all of HALL's places."""
+    table = read(os.path.join(ovl_dir, "overlays.c"))
+    found = re.findall(r'\{ 0x([0-9A-F]{8})u, 0x09A5A580u, "lobby_task', table)
+    want = {a: before for a, _, before, _ in HALL}
+    for h in found:
+        text = "".join(read(f) for f in glob.glob(os.path.join(ovl_dir, "ov" + h, "*.c")))
+        for a, before in want.items():
+            k = text.find("/* %08X  jal" % a)
+            if k < 0 or before not in text[k:k + 400]:
+                sys.exit(f"mods: lobby_task {h}: {a:08X} is not as expected: no changing equipment in the hall")
+    print(f"mods: the hall's {len(HALL)} calls are in all {len(found)} version(s) of lobby_task")
+
+
 def patch_file(path, hooks):
     """The widescreen lines and the mods' hooks into one file; how many applied."""
     s = read(path)
@@ -100,6 +144,8 @@ def patch_file(path, hooks):
         e = at.get(addr)
         if e and e[1] == mn and e[2] == norm(ops) and c in lines[e[0] + 1]:
             edits.append((e[0] + 1, "after", add))
+    hall = hall_edits(path, lines, at) if HALL else []
+    edits += hall
     for h in hooks:
         e = at.get(h["addr"])
         if not e or e[1] != h["mnemonic"]:
@@ -141,7 +187,7 @@ def patch_file(path, hooks):
             lines.insert(i, indent + text + "   " + MARK)
         else:
             lines[i] = indent + text + "   " + MARK + "  /* was: " + lines[i].strip().replace("*/", "* /") + " */"
-    write(path, PROTO + "\n".join(lines))
+    write(path, PROTO + (HALL_PROTO if hall else "") + "\n".join(lines))
     return len(edits)
 
 
@@ -193,13 +239,15 @@ def write_table(ovl_dir, mods):
 
 
 def main():
-    global MODS_DIR, WIDESCREEN
+    global MODS_DIR, WIDESCREEN, HALL
     args = sys.argv[1:]
+    hall, HALL = HALL, []                         # its addresses are the Japanese build's (and FUComplete's)
     if "--region" in args:                        # --region US: the USA build's mods (mods/builtin/us)
         k = args.index("--region")
         if args[k + 1].upper() != "EU":
             MODS_DIR = os.path.join(MODS_DIR, args[k + 1].lower())
         if args[k + 1].upper() == "JP":
+            HALL = hall
             # The same two camera instructions in the Japanese build (found by the code
             # around them; 0x0881397C is where the database's "Screen 16:10" codes write).
             WIDESCREEN = [(a + 0xDC0,) + w[1:] for a, w in zip((0x08812AC8, 0x08812BC0), WIDESCREEN)]
@@ -228,6 +276,8 @@ def main():
         print(f"mods: {total} patch(es) applied")
         if len(dirs) > 1:
             write_table(dirs[1], mods)
+            if HALL:
+                check_hall(dirs[1])
     return 0
 
 

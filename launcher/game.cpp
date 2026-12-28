@@ -22,7 +22,8 @@ int saves_in(const std::string &root) {
     int n = 0;
     std::error_code e;
     for (auto &d : fs::directory_iterator(P(root) / "ms" / "PSP" / "SAVEDATA", e))
-        if (d.is_directory() && d.path().filename().u8string().rfind(region().game_id, 0) == 0) n++;
+        if (d.is_directory() && (d.path().filename().u8string().rfind(region().game_id, 0) == 0 ||
+                                 (region_index() == REGION_FUC && d.path().filename().u8string().rfind("ULUS10391", 0) == 0))) n++;   // FUComplete saves as the US game
     return n;
 }
 
@@ -85,8 +86,11 @@ std::vector<Check> ready_check(const Config &c, const std::string &gpu) {
 
     const std::string root = paths::profile_root(c.profile);
     const int saves = saves_in(root);
+    fs::path at = P(root) / "ms" / "PSP" / "SAVEDATA";
+    const fs::path inside = at.lexically_relative(P(paths::exe_dir()));      // short, so that the buttons below stay in view
+    if (!inside.empty() && *inside.begin() != "..") at = inside;
     out.push_back({true, false, "Saves",
-                   saves ? "found in " + (P(root) / "ms" / "PSP" / "SAVEDATA").u8string()
+                   saves ? "found in " + at.generic_u8string()
                          : "none yet in profile \"" + c.profile + "\": the game starts fresh"});
 
     if (!gpu.empty()) out.push_back({true, false, "Graphics card", gpu});
@@ -219,6 +223,7 @@ bool game_start(const Config &c, std::string &err) {
     if (c.widescreen) env["MHFU_WIDESCREEN"] = "1";
     if (c.upscale) env["MHFU_UPSCALE"] = c.upscale == 1 ? "nearest" : c.upscale == 2 ? "bicubic" : "sharp";
     if (c.hud_corners) env["MHFU_HUD_CORNERS"] = "1";
+    if (c.hall_equip) env["MHFU_HALL_EQUIP"] = "1";
     if (!c.texpack) env["MHFU_TEXPACK"] = "0";                      // host/texpack.c
     else if (!c.texpack_dir.empty()) env["MHFU_TEXPACK"] = c.texpack_dir;
     if (c.texpack && !c.texpack_style.empty()) env["MHFU_TEXPACK_STYLE"] = c.texpack_style;
@@ -395,6 +400,7 @@ bool game_start(const Config &c, std::string &err) {
     if (c.widescreen) env["MHFU_WIDESCREEN"] = "1";
     if (c.upscale) env["MHFU_UPSCALE"] = c.upscale == 1 ? "nearest" : c.upscale == 2 ? "bicubic" : "sharp";
     if (c.hud_corners) env["MHFU_HUD_CORNERS"] = "1";
+    if (c.hall_equip) env["MHFU_HALL_EQUIP"] = "1";
     if (!c.texpack) env["MHFU_TEXPACK"] = "0";
     else if (!c.texpack_dir.empty()) env["MHFU_TEXPACK"] = c.texpack_dir;
     if (c.texpack && !c.texpack_style.empty()) env["MHFU_TEXPACK_STYLE"] = c.texpack_style;

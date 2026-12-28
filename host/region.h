@@ -180,6 +180,21 @@
 #define MHFU_ADDR_BOX_DEEP      MHFU_LOBBY_JP_TO_EU(0x09B154F9u)
 #define MHFU_ADDR_CRAFT_SCREEN  MHFU_LOBBY_JP_TO_EU(0x09B0ACC4u)
 #endif
+/* Changing equipment in the Gathering Hall (hall_equip.c), FUComplete: found by the
+ * code around their uses (Whetstone's signatures; 2026-12-28). Pointers in memory,
+ * but for the class (a lobby hunter's vtable) and the heap's three functions. */
+#if MHFU_REGION_FUC
+#define MHFU_ADDR_HALL_SAVE     0x089C7508u   /* the save, which starts with the players table */
+#define MHFU_ADDR_HALL_UNITS    0x09A4AE04u   /* the unit manager */
+#define MHFU_ADDR_HALL_CLASS    0x089B6008u
+#define MHFU_ADDR_HALL_NET      0x09A07284u   /* the net manager */
+#define MHFU_ADDR_HALL_QUEUE    0x09B1E308u   /* in lobby_task's memory */
+#define MHFU_ADDR_HALL_RES      0x08A5DD2Cu   /* the resource manager */
+#define MHFU_ADDR_HALL_HEAP     0x09A07280u
+#define MHFU_ADDR_HALL_ALLOC    0x0889B518u   /* (heap, tag, size) */
+#define MHFU_ADDR_HALL_FREE     0x0889B5CCu   /* (heap, tag) */
+#define MHFU_ADDR_HALL_FIND     0x0889B71Cu   /* (heap, tag) */
+#endif
 #if MHFU_REGION_JP || MHFU_REGION_FUC
 #define MHFU_ADDR_OBJ_PROMPT    0x0998F9DCu
 #elif MHFU_IS_US

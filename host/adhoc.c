@@ -6,6 +6,7 @@
  * 1 ms steps, so the game's other threads keep running, and give up after the
  * game's timeout (0 means none). */
 #include "adhoc.h"
+#include "hall_equip.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -275,7 +276,7 @@ static void hle_GetPdpStat(void) {
     uint8_t mac[6];
     mhfu_lobby_mac(mac);
     int ids[MHN_MAX_SOCKETS], n = 0;
-    for (int i = 1; i <= MHN_MAX_SOCKETS; i++) if (mhn_socket_kind(i) == 1) ids[n++] = i;
+    for (int i = 1; i <= MHN_MAX_SOCKETS; i++) if (mhn_socket_kind(i) == 1 && mhn_pdp_port(i) != MHFU_HALL_PORT) ids[n++] = i;
     if (!buf) { psp_write32(size_at, (uint32_t)(n * SIZE_PDPSTAT)); psp_ret(0); return; }
     int room = (int)psp_read32(size_at) / SIZE_PDPSTAT, k = 0;
     for (; k < n && k < room; k++) {

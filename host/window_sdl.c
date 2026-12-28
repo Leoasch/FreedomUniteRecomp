@@ -29,6 +29,7 @@
 #include "keys.h"
 #include "lobby.h"
 #include "mods.h"
+#include "hall_equip.h"
 #include "audio.h"
 #include "options.h"
 #include "net/client.h"
@@ -499,6 +500,7 @@ static void settings_load(void) {
         if (sscanf(line, "smooth=%d", &v) == 1 && v) g_fps60 = 1;
         if (sscanf(line, "widescreen=%d", &v) == 1) g_wide = v != 0;
         if (sscanf(line, "hud_corners=%d", &v) == 1) g_hudc = v != 0;
+        if (sscanf(line, "hall_equip=%d", &v) == 1) mhfu_hall_set(v != 0);
         if (sscanf(line, "texpack=%d", &v) == 1) g_texpack = v != 0;
         if (sscanf(line, "ge_thread=%d", &v) == 1) g_gethread = v != 0;
         if (sscanf(line, "vibration=%d", &v) == 1 && v >= 0 && v <= 3) g_vibe = v;
@@ -554,6 +556,7 @@ static void settings_save(void) {
     if (g_texstyle[0]) fprintf(f, "texpack_style=%s\n", g_texstyle);
     fprintf(f, "pad_combined=%d\npad_combined_psp=%d\nswipe_tilt=%d\nge_thread=%d\nvibration=%d\n", g_pad_combined, g_pad_combined_psp, g_swipe_tilt, g_gethread, g_vibe);
     fprintf(f, "hud_corners=%d\n", g_hudc);
+    fprintf(f, "hall_equip=%d\n", mhfu_hall_on());
     if (g_upscale >= 0) fprintf(f, "upscale=%d\n", g_upscale);
     for (int i = 0; i < COMBOS; i++) fprintf(f, "combo%d=%x\n", i + 1, (unsigned)g_combo[i]);
     for (int i = 0; i < mhfu_mod_count(); i++) fprintf(f, "mod_%s=%d\n", mhfu_mod_id(i), mhfu_mod_on(i));
@@ -2225,7 +2228,7 @@ static void draw_editor(canvas *c, float s) {
 
 enum { M_NET, M_NET_CREATE, M_NET_JOIN, M_NET_LEAVE, M_ACH, M_VPAD, M_STYLE, M_PAD, M_EDIT, M_OPACITY, M_SKILLS, M_FPS, M_RES, M_SMOOTH, M_GETHREAD, M_WIDE, M_CHEATS, M_TEXPACK, M_TEXSTYLE, M_TEXINSTALL, M_MOD0, M_MOD1, M_MOD2, M_SAVES, M_FILES, M_CRASH, M_UPDATE, M_ABOUT, M_EXIT,
        M_NET_FIND, M_ROOM0, M_ROOM_END = M_ROOM0 + 8, M_NET_WHERE, M_VOLUME, M_MSENS, M_MLOOK, M_COMBO, M_VIBE, M_SWIPE,
-       M_HUDC, M_UPSCALE };
+       M_HUDC, M_UPSCALE, M_HALL, M_BACKUPS };
 enum { K_TOGGLE, K_CYCLE, K_STEP, K_ACTION };
 static SDL_AtomicInt g_net_busy;        /* a desktop room action is under way */
 typedef struct { int id, kind, restart; const char *text, *help; } menu_item;
@@ -2294,6 +2297,9 @@ static const menu_item k_tab_mods[] = {
     { M_MOD0, K_TOGGLE, 0, "Target Camera", "Locks the camera on a large monster and shows a crosshair. The Target button locks on; slide it to switch." },
     { M_MOD1, K_TOGGLE, 0, "Damage Numbers", "Shows the damage of every hit as numbers over the monster." },
     { M_MOD2, K_TOGGLE, 0, "Gathering Nodes", "Shows an icon over gathering, mining and bug-catching spots." },
+#if MHFU_REGION_FUC
+    { M_HALL, K_TOGGLE, 0, "Equipment in the Gathering Hall", "The hall's Item Box gets Change Equipment, as at home. Online, only while everyone in the hall has this switched on." },
+#endif
 #if MHFU_TEXPACK
     { M_TEXPACK, K_TOGGLE, 1, "Texture pack", "Uses the installed texture pack (PPSSPP's format) in place of the game's own textures. Applies at the next start." },
     { M_TEXSTYLE, K_CYCLE, 1, "Pack style", "Some packs come in styles (button icons, layouts). A tap picks the next one. Applies at the next start." },
@@ -2308,6 +2314,7 @@ static const menu_item k_tab_mods[] = {
 static const menu_item k_tab_system[] = {
 #ifdef __ANDROID__
     { M_SAVES, K_ACTION, 0, "Save folder", "A folder of your own that your saves are kept in step with, so they outlive the app." },
+    { M_BACKUPS, K_ACTION, 0, "Save backups", "The last 6 saves before the one you have now. Go back to one if something went wrong; the save you have now is kept too." },
     { M_FILES, K_ACTION, 0, "Change game files", "Pick another folder with the game's disc and EBOOT. The game restarts; your saves are kept." },
     { M_CRASH, K_ACTION, 0, "Copy crash log", "Copies the last crash's log, to paste into a bug report." },
     { M_UPDATE, K_ACTION, 0, "Check for updates", "Looks for a newer release on GitHub and installs it." },
@@ -2411,6 +2418,7 @@ static const char *menu_value(int id) {
     case M_UPSCALE: return k_upscale_names[g_upscale > 0 ? g_upscale : 0];
     case M_SMOOTH: return g_fps60 == 2 && mhfu_fps_target() < 60 ? "CWCheat, room at 30" : k_fps_names[g_fps60];
     case M_WIDE: return mhfu_mod_widescreen() ? "On" : "Off";
+    case M_HALL: return mhfu_hall_on() ? "On" : "Off";
     case M_HUDC: return !mhfu_mod_hud_corners() ? "Off" : mhfu_mod_widescreen() ? "On" : "On, needs Widescreen";
     case M_GETHREAD: return g_gethread ? "On" : "Off";
 #if MHFU_TEXPACK
@@ -2511,6 +2519,7 @@ static const char *menu_value(int id) {
         return v;
     }
     case M_SAVES: return "Choose folder";
+    case M_BACKUPS: return "Go back";
     case M_FILES: return "Pick folder";
     case M_CRASH: return "Copy";
     case M_UPDATE: return "Check now";
@@ -2528,6 +2537,7 @@ static int menu_on(int id) {
     case M_SKILLS: return g_skills_on;
     case M_WIDE: return mhfu_mod_widescreen() != 0;
     case M_HUDC: return mhfu_mod_hud_corners() != 0;
+    case M_HALL: return mhfu_hall_on() != 0;
     case M_GETHREAD: return g_gethread;
 #if MHFU_TEXPACK
     case M_TEXPACK: return g_texpack;
@@ -3186,6 +3196,7 @@ static void menu_act(const menu_item *it, int dir) {
     case M_FPS: g_show_fps = !g_show_fps; g_show_fps_init = g_show_fps; settings_save(); break;
     case M_SMOOTH: fps_mode_set((g_fps60 + 1) % 3); settings_save(); break;
     case M_WIDE: g_wide = !mhfu_mod_widescreen(); mhfu_mod_set_widescreen(g_wide); settings_save(); break;
+    case M_HALL: mhfu_hall_set(!mhfu_hall_on()); settings_save(); break;
     case M_HUDC: g_hudc = !mhfu_mod_hud_corners(); mhfu_mod_set_hud_corners(g_hudc); settings_save(); break;
     case M_GETHREAD: g_gethread = !g_gethread; settings_save(); break;
 #if MHFU_TEXPACK
@@ -3249,6 +3260,7 @@ static void menu_act(const menu_item *it, int dir) {
     case M_FILES: menu_set(0); android_call("changeGameFiles"); break;
     case M_CRASH: menu_set(0); android_call("copyCrashLog"); break;
     case M_SAVES: menu_set(0); android_call("chooseSaveFolder"); break;
+    case M_BACKUPS: menu_set(0); android_call("openSaveBackups"); break;
 #endif
     case M_EXIT: {
         SDL_Event e;

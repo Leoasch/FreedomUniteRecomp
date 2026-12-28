@@ -29,6 +29,9 @@
 #include "net/client.h"
 #include "stats.h"
 #include "mods.h"
+#include "hall_equip.h"
+#include "savekeep.h"
+#include "utility.h"
 #include "region.h"
 
 #include <stdio.h>
@@ -209,11 +212,12 @@ static void grab(void) {
 enum {
     ID_CREATE = 100, ID_JOIN, ID_LEAVE, ID_ABOUT,
     ID_DLG_OK, ID_DLG_CANCEL, ID_PASS_EDIT, ID_CODE_EDIT, ID_ROOM_LIST, ID_REFRESH, ID_TEXT_EDIT,
-    ID_WHERE_NET, ID_WHERE_LAN, ID_MOUSE_LOOK, ID_WIDESCREEN, ID_HUD_CORNERS, ID_PASTE, ID_INVITE, ID_BORDERLESS,
+    ID_WHERE_NET, ID_WHERE_LAN, ID_MOUSE_LOOK, ID_WIDESCREEN, ID_HUD_CORNERS, ID_PASTE, ID_INVITE, ID_BORDERLESS, ID_HALL,
     ID_UPSCALE = 190,                    /* + 0..3: bilinear, nearest, bicubic, sharpen */
     ID_VOLUME = 200,                     /* + 0..10: 0 %, 10 % ... 100 % */
     ID_SENS = 220,                       /* + an index into k_sens */
     ID_MOD = 240,                        /* + a built-in mod's index (mods.c) */
+    ID_BACKUP = 260,                     /* + a backup's index in g_backups (the Saves menu) */
 };
 static const int k_sens[] = { 25, 50, 75, 100, 125, 150, 200, 250, 300 };
 #define N_SENS ((int)(sizeof k_sens / sizeof k_sens[0]))
@@ -548,6 +552,53 @@ int mhfu_window_text_result(uint16_t *out, int cap) {
 static void ask_create(void) { open_dialog("mhfu_create", create_proc, "Create Server", 324, mhfu_lobby_has_relay() ? 140 : 108); }
 static void ask_join(void)   { open_dialog("mhfu_join", join_proc, "Join Server", 420, 330); }
 
+/* ---- the Saves menu: going back to a backup (savekeep.h) ---- */
+
+static HMENU            g_saves_menu;
+static mhfu_save_backup g_backups[MHFU_SAVES_LIST];
+static int              g_nbackups;
+
+/* As it opens: when the save there is now was made, then the backups, newest first. */
+static void saves_menu_fill(void) {
+    char when[64], line[160];
+    mhfu_save_backup now;
+    while (DeleteMenu(g_saves_menu, 0, MF_BYPOSITION)) {}
+    const char *save = mhfu_utility_save_name();
+    if (mhfu_saves_current(mhfu_utility_save_root(), save, &now)) {
+        mhfu_saves_when(&now, when, sizeof when);
+        snprintf(line, sizeof line, "Your save now: %s", when);
+    } else snprintf(line, sizeof line, "No save yet");
+    AppendMenuA(g_saves_menu, MF_STRING | MF_GRAYED, 0, line);
+    AppendMenuA(g_saves_menu, MF_SEPARATOR, 0, NULL);
+    g_nbackups = mhfu_saves_list(mhfu_utility_save_root(), g_backups, MHFU_SAVES_LIST);
+    for (int i = 0; i < g_nbackups; i++) {
+        const mhfu_save_backup *b = &g_backups[i];
+        mhfu_saves_when(b, when, sizeof when);
+        if (!save[0] || !strcmp(b->save, save)) snprintf(line, sizeof line, "Go back to %s...", when);
+        else snprintf(line, sizeof line, "Go back to %s (%s)...", when, b->save);
+        AppendMenuA(g_saves_menu, MF_STRING, ID_BACKUP + i, line);
+    }
+    if (!g_nbackups) AppendMenuA(g_saves_menu, MF_STRING | MF_GRAYED, 0, "No backups yet: one is made each time you save");
+}
+
+static void go_back(HWND h, int i) {
+    if (i < 0 || i >= g_nbackups) return;
+    const mhfu_save_backup b = g_backups[i];
+    char when[64], text[600], err[300];
+    mhfu_saves_when(&b, when, sizeof when);
+    snprintf(text, sizeof text,
+             "Go back to your save from %s?\n\n"
+             "The save you have now is kept as a backup, so you can return to it the same way.\n\n"
+             "The game closes, and what you have not saved is lost. Start it again and choose Continue.", when);
+    if (MessageBoxA(h, text, "Go back to a save", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
+    if (mhfu_saves_restore(mhfu_utility_save_root(), &b, 1, err, sizeof err) != 0) {
+        MessageBoxA(h, err, "Go back to a save", MB_OK | MB_ICONERROR);
+        return;
+    }
+    printf("savedata: back to the save from %s (%s); the game closes\n", when, b.id);
+    PostMessageA(h, WM_CLOSE, 0, 0);
+}
+
 static HMENU make_menu(void) {
     HMENU bar = CreateMenu(), mp = CreatePopupMenu();
     AppendMenuA(mp, MF_STRING, ID_CREATE, "&Create Server");
@@ -582,12 +633,16 @@ static HMENU make_menu(void) {
         for (int i = 0; i < 4; i++) AppendMenuA(up, MF_STRING, ID_UPSCALE + i, names[i]);
         AppendMenuA(opt, MF_POPUP, (UINT_PTR)up, "&Upscale filter");
     }
-    if (mhfu_mod_count()) {
+    if (mhfu_mod_count() || mhfu_hall_available()) {
         HMENU mods = CreatePopupMenu();
         for (int i = 0; i < mhfu_mod_count(); i++) AppendMenuA(mods, MF_STRING, ID_MOD + i, mhfu_mod_name(i));
+        if (mhfu_hall_available()) AppendMenuA(mods, MF_STRING, ID_HALL, "Change equipment in the Gathering Hall");
         AppendMenuA(opt, MF_POPUP, (UINT_PTR)mods, "M&ods");
     }
     AppendMenuA(bar, MF_POPUP, (UINT_PTR)opt, "&Options");
+    g_saves_menu = CreatePopupMenu();
+    AppendMenuA(bar, MF_POPUP, (UINT_PTR)g_saves_menu, "&Saves");
+    saves_menu_fill();
     HMENU help = CreatePopupMenu();
     AppendMenuA(help, MF_STRING, ID_ABOUT, "&About");
     AppendMenuA(bar, MF_POPUP, (UINT_PTR)help, "&Help");
@@ -618,6 +673,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             mhfu_mod_set_hud_corners(!mhfu_mod_hud_corners());
             option_save("hud_corners", mhfu_mod_hud_corners());
             break;
+        case ID_HALL:
+            mhfu_hall_set(!mhfu_hall_on());
+            option_save("hall_equip", mhfu_hall_on());
+            break;
         default:
             if (LOWORD(wp) >= ID_VOLUME && LOWORD(wp) <= ID_VOLUME + 10) {
                 mhfu_audio_set_volume((LOWORD(wp) - ID_VOLUME) * 10);
@@ -630,6 +689,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 mhfu_mod_set(i, !mhfu_mod_on(i));
                 snprintf(key, sizeof key, "mod_%s", mhfu_mod_id(i));
                 option_save(key, mhfu_mod_on(i));
+            } else if (LOWORD(wp) >= ID_BACKUP && LOWORD(wp) < ID_BACKUP + MHFU_SAVES_LIST) {
+                go_back(h, LOWORD(wp) - ID_BACKUP);
             } else if (LOWORD(wp) >= ID_UPSCALE && LOWORD(wp) < ID_UPSCALE + 4) {
                 psp_render_gl_set_upscale(LOWORD(wp) - ID_UPSCALE);
                 option_save("upscale", LOWORD(wp) - ID_UPSCALE);
@@ -647,6 +708,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         /* The ticks: the volume and sensitivity now, mouse look on or off. */
         HMENU m = (HMENU)wp;
         char inv[256];
+        if (m == g_saves_menu) { saves_menu_fill(); return 0; }
         EnableMenuItem(m, ID_INVITE, MF_BYCOMMAND | (mhfu_lobby_invite(inv, sizeof inv) != MHFU_INVITE_NONE ? MF_ENABLED : MF_GRAYED));
         const int vol = mhfu_audio_volume();
         for (int i = 0; i <= 10; i++)
@@ -656,6 +718,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         CheckMenuItem(m, ID_MOUSE_LOOK, MF_BYCOMMAND | (g_mlook_lock ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(m, ID_WIDESCREEN, MF_BYCOMMAND | (mhfu_mod_widescreen() ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(m, ID_HUD_CORNERS, MF_BYCOMMAND | (mhfu_mod_hud_corners() ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(m, ID_HALL, MF_BYCOMMAND | (mhfu_hall_on() ? MF_CHECKED : MF_UNCHECKED));
         for (int i = 0; i < 4; i++)
             CheckMenuItem(m, ID_UPSCALE + i, MF_BYCOMMAND | (psp_render_gl_upscale() == i ? MF_CHECKED : MF_UNCHECKED));
         for (int i = 0; i < mhfu_mod_count(); i++)

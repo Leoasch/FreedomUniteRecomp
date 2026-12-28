@@ -28,6 +28,7 @@
 #include "lobby.h"
 #include "perfhint.h"
 #include "mods.h"
+#include "hall_equip.h"
 #include "window.h"
 
 #define HOLD_FRAMES 6
@@ -163,6 +164,7 @@ static void hle_ReadBufferPositive(void) {
     uint32_t buttons = script_buttons(frame) | mhfu_window_buttons(&ax, &ay);
     buttons |= mhfu_gamepad_read(&ax, &ay);
     mhfu_cheats_frame(buttons);          /* the player's cheats (mods.c), with the buttons for joker codes */
+    mhfu_hall_frame();                   /* equipment changed in the Gathering Hall (hall_equip.c) */
     mhfu_mod_hud_frame();                /* widescreen HUD: corners or middle (mods.c) */
     buttons = mhfu_chat_buttons(buttons, &ax, &ay);   /* Select is the room chat's while in a room */
     if (buttons & DUMP_BIT) {
