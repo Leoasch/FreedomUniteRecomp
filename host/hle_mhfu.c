@@ -25,6 +25,9 @@
 #include "lobby.h"
 #include "mods.h"
 #include "overlays.h"
+#if MHFU_TEXPACK
+#include "texpack.h"
+#endif
 
 #include "psprecomp/dispatch.h"
 #include "psprecomp/mem.h"
@@ -564,6 +567,9 @@ static void check_overlays(void) {
         char name[33] = {0};
         for (int k = 0; k < 32; k++) name[k] = (char)psp_read8(a + 32 + (uint32_t)k);
         memcpy(g_ovl_name[i], name, sizeof name);
+#if MHFU_TEXPACK
+        if (i == 1 || !strncmp(name, "stage", 5)) mhfu_texpack_area(name);
+#endif
         const mhfu_overlay *ov = find_overlay(hash);
         if (!ov) {
             /* Issue #10: an EU player's game_sub.ovl hashed 80892198, not

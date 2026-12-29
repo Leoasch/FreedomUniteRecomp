@@ -18,6 +18,9 @@
 
 /* Finds and reads the pack (see above); 0 if one is in use. */
 int mhfu_texpack_init(const char *root);
+/* The game is in another part now, by its overlay's name (stageNNN.ovl,
+ * lobby_task.ovl, ...): what was drawn there before is loaded ahead. */
+void mhfu_texpack_area(const char *name);
 /* "N replacements, M loaded, K missing files" for the run's report. */
 void mhfu_texpack_report(void);
 /* How many textures the pack in use lists (0: none in use). */

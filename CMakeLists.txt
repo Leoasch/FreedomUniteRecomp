@@ -374,12 +374,12 @@ function(mhfu_add_host target gen_dir ovl_dir)
         target_compile_definitions(${target} PRIVATE MHFU_GAMEPAD=1)
     endif()
     if(TARGET mhfu_basisu)
-        target_sources(${target} PRIVATE host/texpack.c host/ktx2.cpp)
+        target_sources(${target} PRIVATE host/texpack.c host/texpack_ahead.c host/texpack_seen.c host/ktx2.cpp)
         target_include_directories(${target} PRIVATE "${stb_SOURCE_DIR}")
         target_link_libraries(${target} PRIVATE mhfu_basisu)
-        # Only main.c asks for it: on the whole target, turning it over would
+        # Only these ask for it: on the whole target, turning it over would
         # recompile every generated file.
-        set_property(SOURCE host/main.c host/window_sdl.c APPEND PROPERTY COMPILE_DEFINITIONS MHFU_TEXPACK=1)
+        set_property(SOURCE host/main.c host/hle_mhfu.c host/window_sdl.c APPEND PROPERTY COMPILE_DEFINITIONS MHFU_TEXPACK=1)
     endif()
     # Movies and music (host/mpeg.c, host/atrac.c): FFmpeg's H.264 and ATRAC3+
     # decoders, from a shared LGPL build in deps/ffmpeg (on Windows, BtbN's
@@ -466,4 +466,15 @@ elseif(ANDROID)
     mhfu_add_host(mhfu_host "${MHFU_GEN_DIR}" "${MHFU_OVL_DIR}" main)
 else()
     mhfu_add_host(mhfu_host "${MHFU_GEN_DIR}" "${MHFU_OVL_DIR}")
+endif()
+
+# Texture packs (host/texpack*.c), checked without the game: small packs, a small disc.
+if(TARGET mhfu_basisu AND NOT ANDROID)
+    add_executable(mhfu_texcheck EXCLUDE_FROM_ALL tools/mhfu_texcheck.c host/texpack_ahead.c host/texpack_seen.c)
+    target_include_directories(mhfu_texcheck PRIVATE host "${PSPRECOMP_DIR}/include" "${stb_SOURCE_DIR}")
+    target_link_libraries(mhfu_texcheck PRIVATE SDL3::SDL3-static)
+    set_target_properties(mhfu_texcheck PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    if(MSVC)
+        target_compile_definitions(mhfu_texcheck PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
 endif()

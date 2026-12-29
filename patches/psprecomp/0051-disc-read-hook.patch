@@ -1,0 +1,72 @@
+diff --git a/include/psprecomp/hle.h b/include/psprecomp/hle.h
+index f6d1224..8bd885c 100644
+--- a/include/psprecomp/hle.h
++++ b/include/psprecomp/hle.h
+@@ -184,6 +184,17 @@ void psp_io_set_root(const char *root);
+  * have real start sectors and sce_lbn raw opens work. 0 on success. */
+ int  psp_io_set_disc_image(const char *iso_path);
+ uint64_t psp_io_bytes_read(void);
++/* For a host that wants to know what the game loads: `fn` is called on the
++ * reading guest thread after every read from the disc image, with where on
++ * the image it was (bytes) and how much came. NULL, the default: nobody. */
++typedef void (*psp_io_disc_read_fn)(uint64_t at, uint32_t size);
++void psp_io_set_disc_read_hook(psp_io_disc_read_fn fn);
++/* The image, for the host itself (any thread; the handle is the caller's, to
++ * fclose): NULL without one. A file on it: 0 when found. Bytes at a place on
++ * it: how many came. */
++FILE *psp_io_disc_open(void);
++int   psp_io_disc_find(FILE *image, const char *path, uint32_t *lbn, uint32_t *size);
++uint32_t psp_io_disc_read_at(FILE *image, uint64_t at, void *buf, uint32_t size);
+ 
+ void psp_misc_init(void);
+ void psp_misc_register(void);
+diff --git a/src/hle/iofilemgr.c b/src/hle/iofilemgr.c
+index 31330a4..8903f87 100644
+--- a/src/hle/iofilemgr.c
++++ b/src/hle/iofilemgr.c
+@@ -90,6 +90,7 @@ static io_dir  g_dir[MAX_DIRS];
+ static char    g_root[512];
+ static char    g_iso[1024];
+ static uint64_t g_bytes_read;
++static psp_io_disc_read_fn g_disc_read;      /* psp_io_set_disc_read_hook */
+ 
+ static int trace_io(void) { return getenv("PSPRECOMP_TRACE_IO") != NULL; }
+ 
+@@ -110,6 +111,7 @@ void psp_io_reset(void) {
+ void psp_io_init(void) { g_root[0] = '\0'; g_iso[0] = '\0'; psp_io_reset(); }
+ 
+ uint64_t psp_io_bytes_read(void) { return g_bytes_read; }
++void psp_io_set_disc_read_hook(psp_io_disc_read_fn fn) { g_disc_read = fn; }
+ 
+ /* ---- the disc image (ISO 9660) ------------------------------------------- */
+ 
+@@ -242,6 +244,21 @@ static int iso_find(FILE *f, const char *path, iso_entry *out) {
+     return 0;
+ }
+ 
++FILE *psp_io_disc_open(void) { return g_iso[0] ? iso_open(g_iso) : NULL; }
++
++int psp_io_disc_find(FILE *image, const char *path, uint32_t *lbn, uint32_t *size) {
++    iso_entry e;
++    if (!image || iso_find(image, path, &e) != 0 || e.dir) return -1;
++    *lbn = e.lbn;
++    *size = e.size;
++    return 0;
++}
++
++uint32_t psp_io_disc_read_at(FILE *image, uint64_t at, void *buf, uint32_t size) {
++    if (!image || io_seek(image, (int64_t)at, SEEK_SET) != 0) return 0;
++    return (uint32_t)fread(buf, 1, size, image);
++}
++
+ /* "sce_lbn" "0x"? HEX "_size" "0x"? HEX -- a raw sector range. */
+ static int parse_lbn(const char *p, uint32_t *lbn, uint32_t *size) {
+     if (strncmp(p, "sce_lbn", 7)) return 0;
+@@ -413,6 +430,7 @@ static uint32_t do_read(io_file *h, uint32_t dst, uint32_t size) {
+         for (size_t i = 0; i < got; i++) psp_write8(dst + (uint32_t)i, tmp[i]);
+     }
+     free(tmp);
++    if (g_disc_read && h->on_disc && got) g_disc_read(h->base + h->pos, (uint32_t)got);
+     h->pos += got;
+     g_bytes_read += got;
+     return (uint32_t)got;

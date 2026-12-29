@@ -28,6 +28,7 @@
 #define MHFU_EBOOT_CODE_END 0x0010E7D8u     /* CWCheat offset where the EBOOT's code ends (EU + 0x120) */
 #define MHFU_EBOOT_SIZE    1910672u         /* PPSSPP's dump of the decrypted EBOOT */
 #define MHFU_ADDR_OVL_TABLE     0x089CBB90u /* overlay slot starts (EU + 0x120) */
+#define MHFU_ADDR_DATA_SBOX     0x0899A138u /* DATA.BIN's 256-byte cipher table (tools/re/databin.py) */
 #define MHFU_ADDR_SAVE_MANAGER  0x09A44DA0u /* unverified: EU + 0x140 (heap) */
 #define MHFU_ADDR_WEAPON_CLASS  0x090B3768u /* EU + 0x140 (heap): weapon buttons right on the phone, 2026-11-05 */
 #define MHFU_ADDR_WEAPON_OUT    0x090B3B92u /* EU + 0x140 (heap): the same */
@@ -62,6 +63,7 @@
 #define MHFU_EBOOT_SIZE    1890112u
 #endif
 #define MHFU_EBOOT_CODE_END 0x0010C1F0u     /* .lib.ent.top, as the EU one */
+#define MHFU_ADDR_DATA_SBOX     0x089970C8u /* DATA.BIN's cipher table; FUComplete has its loader there, and a plain DATA.BIN */
 #define MHFU_ADDR_OVL_TABLE     0x089C6B40u /* 0x08804000, 0x09A5A580, 0x09C14280, 0x09D15100, 0x09D5DF80 */
 #define MHFU_ADDR_SAVE_MANAGER  0x09A4099Cu /* the 14 EU loads of 0x09A44C60, found in the JP code */
 /* The heap is EU - 0x42C0 (64-byte blocks of village memory dumps of both,
@@ -85,6 +87,7 @@
 #define MHFU_EBOOT_CODE_END 0x0010E6B8u
 #define MHFU_EBOOT_SIZE    1910384u
 #define MHFU_ADDR_OVL_TABLE     0x089CBA70u
+#define MHFU_ADDR_DATA_SBOX     0x0899A018u
 #define MHFU_ADDR_SAVE_MANAGER  0x09A44C60u
 #define MHFU_ADDR_WEAPON_CLASS  0x090B3628u
 #define MHFU_ADDR_WEAPON_OUT    0x090B3A52u

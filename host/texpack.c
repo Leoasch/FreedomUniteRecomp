@@ -1,5 +1,7 @@
 /* MHFU-Android -- texture packs; see texpack.h. */
 #include "texpack.h"
+#include "texpack_ahead.h"
+#include "texpack_seen.h"
 #include "region.h"
 
 #include <ctype.h>
@@ -173,7 +175,9 @@ static uint32_t texture_hash(uint32_t addr, int bufw, int w, int h, int fmt) {
 
 /* ---- the pack ------------------------------------------------------------------- */
 
-enum { F_UNLOADED, F_LOADING, F_READY, F_FAILED };
+/* F_AHEAD: in the queue of what may be drawn soon; F_WANTED: in that of what is
+ * drawn now. */
+enum { F_UNLOADED, F_AHEAD, F_WANTED, F_LOADING, F_READY, F_FAILED };
 
 typedef struct {
     char *path;
@@ -182,6 +186,12 @@ typedef struct {
     uint32_t *rgba;              /* F_READY: the picture, kept until the budget needs it */
     uint32_t gl_fmt, bytes;      /* its form: 0 for RGBA8, else a compressed GL format; its size */
     uint64_t used;               /* when it was last handed out (for the budget) */
+    uint64_t asked;              /* ms: when it was last asked for ahead */
+    uint64_t waits;              /* ms: since when it is drawn without its picture; 0: it is not */
+    int area;                    /* the last g_area it was drawn in */
+    uint8_t in_ahead;            /* it has a place in g_ahead */
+    uint8_t foreseen;            /* texpack_ahead.c finds it in the game's files */
+    uint8_t drawn;               /* handed out since it was loaded */
 } pfile;
 
 typedef struct { uint64_t ckey; uint32_t hash; int file; } pentry;
@@ -199,7 +209,19 @@ static char *g_addons[32];
 static int g_naddons;
 static SDL_Mutex *g_lock;
 static SDL_Condition *g_wake;
-static int *g_queue, g_nq;
+static int *g_queue, g_nq;                              /* F_WANTED */
+static int *g_ahead, g_ahead_at, g_nahead;              /* F_AHEAD: a ring of g_nfiles */
+typedef struct { uint32_t hash; int file; } hfile;
+static hfile *g_byhash;                                 /* sorted: hash_index */
+static int g_nbyhash;
+static int g_preload, g_log;                            /* MHFU_TEXPACK_PRELOAD, MHFU_TEXPACK_LOG */
+static int g_area;                                      /* counts up at every area */
+static char g_seen[1100];                               /* texpack_seen.c's file */
+static uint64_t g_undrawn, g_most;                      /* bytes loaded and not drawn yet; the most in memory */
+static int g_intime, g_late, g_asked, g_unused, g_noroom;
+static uint64_t g_waited, g_worst;                      /* ms */
+static int g_log_intime, g_log_late;
+static uint64_t g_log_waited;
 static uint64_t g_clock, g_bytes, g_budget;
 static int g_hits, g_misses, g_loaded, g_failed;
 static int g_ntex;                                      /* textures listed by the pack in use */
@@ -443,26 +465,77 @@ static uint32_t *decode(const char *rel, int *w, int *h, uint32_t *gl_fmt, uint3
     return px;
 }
 
-/* Pictures past the budget go, oldest first (they load again when wanted). */
+/* A picture out of memory (it loads again when wanted). */
+static void unload(int fi) {
+    pfile *f = &g_files[fi];
+    g_bytes -= f->bytes;
+    if (!f->drawn) { g_undrawn -= f->bytes; g_unused++; }
+    free(f->rgba);
+    f->rgba = NULL;
+    f->state = F_UNLOADED;
+}
+
+/* The one longest not used; of those never drawn and not asked for since
+ * `before`, if that is given. */
+static int oldest(uint64_t before) {
+    int old = -1;
+    for (int i = 0; i < g_nfiles; i++) {
+        const pfile *f = &g_files[i];
+        if (f->state != F_READY || (before && (f->drawn || f->asked >= before))) continue;
+        if (old < 0 || f->used < g_files[old].used) old = i;
+    }
+    return old;
+}
+
+/* Pictures past the budget go, oldest first. */
 static void trim_budget(void) {
     while (g_bytes > g_budget) {
-        int old = -1;
-        for (int i = 0; i < g_nfiles; i++)
-            if (g_files[i].state == F_READY && (old < 0 || g_files[i].used < g_files[old].used)) old = i;
+        const int old = oldest(0);
         if (old < 0) break;
-        g_bytes -= g_files[old].bytes;
-        free(g_files[old].rgba);
-        g_files[old].rgba = NULL;
-        g_files[old].state = F_UNLOADED;
+        unload(old);
     }
 }
 
+/* The next picture to load ahead, or -1. Those loaded and not drawn yet may
+ * take half the budget: then what was asked for a while ago (the last area's)
+ * makes room, or else this one is left until it is drawn. */
+#define AHEAD_STALE_MS 20000
+static int next_ahead(void) {
+    while (g_nahead) {
+        const int fi = g_ahead[g_ahead_at];
+        g_ahead_at = (g_ahead_at + 1) % g_nfiles;
+        g_nahead--;
+        g_files[fi].in_ahead = 0;
+        if (g_files[fi].state != F_AHEAD) continue;     /* drawn meanwhile: loaded, or in the other queue */
+        const uint64_t now = SDL_GetTicks();
+        while (g_undrawn > g_budget / 2) {
+            const int old = now > AHEAD_STALE_MS ? oldest(now - AHEAD_STALE_MS) : -1;
+            if (old < 0) break;
+            unload(old);
+        }
+        if (g_undrawn <= g_budget / 2) return fi;
+        g_files[fi].state = F_UNLOADED;
+        g_noroom++;
+    }
+    return -1;
+}
+
 static int SDLCALL loader(void *arg) {
-    (void)arg;
+    /* What is on screen comes first on every one of them; all but the first
+     * also stay out of the game's way when the processor is busy. */
+    if (arg) SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
     SDL_LockMutex(g_lock);
     for (;;) {
-        while (!g_nq) SDL_WaitCondition(g_wake, g_lock);
-        const int fi = g_queue[--g_nq];                 /* newest first: what is on screen now */
+        int fi = -1;
+        if (g_nq) fi = g_queue[--g_nq];                 /* newest first: what is on screen now */
+        else if (g_nahead) {
+            /* Not before the GL is up: what it takes is not known until then,
+             * and a picture as RGBA8 has four times the size. */
+            if (psp_render_gl_compressed_formats() < 0) { SDL_WaitConditionTimeout(g_wake, g_lock, 100); continue; }
+            fi = next_ahead();
+        }
+        if (fi < 0) { SDL_WaitCondition(g_wake, g_lock); continue; }
+        g_files[fi].state = F_LOADING;
         char rel[1024];
         snprintf(rel, sizeof rel, "%s", g_files[fi].path);
         SDL_UnlockMutex(g_lock);
@@ -478,7 +551,10 @@ static int SDLCALL loader(void *arg) {
             g_files[fi].bytes = bytes;
             g_files[fi].state = F_READY;
             g_files[fi].used = ++g_clock;
+            g_files[fi].drawn = 0;
             g_bytes += bytes;
+            g_undrawn += bytes;
+            if (g_bytes > g_most) g_most = g_bytes;
             g_loaded++;
             trim_budget();
         } else {
@@ -489,6 +565,154 @@ static int SDLCALL loader(void *arg) {
         }
     }
     return 0;
+}
+
+/* ---- ahead of the drawing (texpack_ahead.h, texpack_seen.h) ------------------------- */
+
+/* The lock is held. foreseen: by the file the game reads, so every time. */
+static void ask_ahead(const int *files, int n, int foreseen) {
+    const uint64_t now = SDL_GetTicks();
+    int woke = 0;
+    for (int i = 0; i < n; i++) {
+        pfile *f = &g_files[files[i]];
+        if (foreseen) f->foreseen = 1;
+        f->asked = now;
+        if (f->state == F_READY) f->used = ++g_clock;
+        if (f->state != F_UNLOADED) continue;
+        f->state = F_AHEAD;
+        g_asked++;
+        woke = 1;
+        if (f->in_ahead) continue;                      /* its old place in the queue will do */
+        f->in_ahead = 1;
+        g_ahead[(g_ahead_at + g_nahead++) % g_nfiles] = files[i];
+    }
+    if (woke) SDL_BroadcastCondition(g_wake);
+}
+
+static void game_read(const int *files, int n) {
+    SDL_LockMutex(g_lock);
+    ask_ahead(files, n, 1);
+    SDL_UnlockMutex(g_lock);
+}
+
+static int by_hash(const void *a, const void *b) {
+    const hfile *x = (const hfile *)a, *y = (const hfile *)b;
+    return x->hash != y->hash ? (x->hash < y->hash ? -1 : 1) : x->file - y->file;
+}
+
+/* The pack's entries by the hash of the texture's data alone. One that also
+ * names an address or a palette is taken too: which of them it will be is
+ * only known when it is drawn. */
+static int hash_index(void) {
+    g_byhash = (hfile *)malloc(sizeof *g_byhash * (g_cap ? g_cap : 1));
+    if (!g_byhash) return 0;
+    for (uint32_t i = 0; i < g_cap; i++)
+        if (g_tab[i].file >= 0 && g_tab[i].hash) {
+            g_byhash[g_nbyhash].hash = g_tab[i].hash;
+            g_byhash[g_nbyhash++].file = g_tab[i].file;
+        }
+    qsort(g_byhash, (size_t)g_nbyhash, sizeof *g_byhash, by_hash);
+    return g_nbyhash;
+}
+
+/* A texture in a file of the game's: hashed as texture_hash will. Nothing
+ * here changes after the start, so no lock. */
+static int match(const uint8_t *px, uint32_t avail, int w, int h, int fmt, int *files, int cap) {
+    int n = 0;
+    /* One 512 high may be hashed over the 272 rows it is drawn with (render_gl.c, seen_v). */
+    for (int rows = h; rows; rows = rows == 512 ? 272 : 0) {
+        const uint32_t size = (uint32_t)BITS[fmt & 7] * (uint32_t)w * (uint32_t)rows / 8;
+        if (!size || size > avail) continue;
+        const uint32_t hash = data_hash(px, 0, size);
+        int lo = 0, hi = g_nbyhash;
+        while (lo < hi) {
+            const int mid = (lo + hi) / 2;
+            if (g_byhash[mid].hash < hash) lo = mid + 1; else hi = mid;
+        }
+        for (; lo < g_nbyhash && g_byhash[lo].hash == hash && n < cap; lo++)
+            if (!n || files[n - 1] != g_byhash[lo].file) files[n++] = g_byhash[lo].file;
+    }
+    return n;
+}
+
+static int *g_names;                                    /* the files by name, only while the lists are read */
+static int by_path(const void *a, const void *b) {
+    return strcmp(g_files[*(const int *)a].path, g_files[*(const int *)b].path);
+}
+static int file_named(const char *name) {
+    int lo = 0, hi = g_nfiles;
+    while (lo < hi) {
+        const int mid = (lo + hi) / 2, c = strcmp(g_files[g_names[mid]].path, name);
+        if (!c) return g_names[mid];
+        if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return -1;
+}
+static const char *file_name(int fi) { return g_files[fi].path; }
+
+static void save_seen(void) {
+    static int said;
+    SDL_LockMutex(g_lock);
+    char *text = mhfu_texseen_text(file_name);
+    SDL_UnlockMutex(g_lock);
+    if (!text) return;
+    if (mhfu_texseen_save(g_seen, text) != 0 && !said) {
+        said = 1;
+        printf("texpack: cannot write %s; what the areas use is not remembered\n", g_seen);
+    }
+    free(text);
+}
+
+void mhfu_texpack_area(const char *name) {
+    if (!g_nfiles || !g_lock) return;
+    int files[512];
+    SDL_LockMutex(g_lock);
+    if (g_log) {
+        printf("texpack: until %s: %d in time, %d too early (%.0f ms waited, worst %.0f)\n", name, g_intime - g_log_intime,
+               g_late - g_log_late, (double)(g_waited - g_log_waited), (double)g_worst);
+        g_log_intime = g_intime; g_log_late = g_late; g_log_waited = g_waited; g_worst = 0;
+    }
+    g_area++;
+    if (g_preload) {
+        const int n = mhfu_texseen_enter(name, files, 512);
+        ask_ahead(files, n, 0);
+    }
+    SDL_UnlockMutex(g_lock);
+    if (g_preload) mhfu_texahead_task(save_seen);
+}
+
+/* `ini`'s text as a number: the lists of one pack are not another's. */
+static uint32_t pack_id(const char *ini) {
+    size_t n = 0;
+    uint8_t *b = read_all(ini, &n);
+    const uint32_t id = b ? xxh32(b, n, 0) : 0;
+    free(b);
+    return id;
+}
+
+static void preload_init(const char *root, const char *ini) {
+    const char *e = getenv("MHFU_TEXPACK_PRELOAD");
+    if (e && !strcmp(e, "0")) { printf("texpack: nothing is loaded ahead (MHFU_TEXPACK_PRELOAD=0)\n"); return; }
+    g_ahead = (int *)malloc(sizeof *g_ahead * (size_t)g_nfiles);
+    g_names = (int *)malloc(sizeof *g_names * (size_t)g_nfiles);
+    if (g_ahead && g_names) {
+        snprintf(g_seen, sizeof g_seen, "%s/texpack_seen_%08x.txt", root, pack_id(ini));
+        for (int i = 0; i < g_nfiles; i++) g_names[i] = i;
+        qsort(g_names, (size_t)g_nfiles, sizeof *g_names, by_path);
+        /* A file the pack lists in several places got several numbers: one is
+         * enough, and the lists by name need it to be the one that is drawn. */
+        int *same = (int *)malloc(sizeof *same * (size_t)g_nfiles);
+        for (int i = 0; same && i < g_nfiles; i++)
+            same[g_names[i]] = i && !by_path(&g_names[i - 1], &g_names[i]) ? same[g_names[i - 1]] : g_names[i];
+        for (int i = 0; same && i < g_nfiles; i++) g_names[i] = same[g_names[i]];
+        for (uint32_t i = 0; same && i < g_cap; i++) if (g_tab[i].file >= 0) g_tab[i].file = same[g_tab[i].file];
+        free(same);
+        mhfu_texseen_load(g_seen, file_named);
+        hash_index();
+        g_preload = mhfu_texahead_init(match, game_read) == 0;
+    }
+    free(g_names);
+    g_names = NULL;
 }
 
 /* psprecomp's replacer: on the GE's thread, at every texture decode. */
@@ -524,10 +748,9 @@ static int replace(uint32_t addr, int bufw, int w, int h, int fmt, int swizzled,
     if (fi < 0) {
         g_misses++;
         /* MHFU_TEXPACK_LOG=1: each texture the pack lacks, once, in the ini's key form. */
-        static int log = -1, nseen;
+        static int nseen;
         static uint32_t seen[256];
-        if (log < 0) { const char *e = getenv("MHFU_TEXPACK_LOG"); log = e && *e && *e != '0'; }
-        if (log && nseen < 256) {
+        if (g_log && nseen < 256) {
             int have = 0;
             for (int i = 0; i < nseen; i++) have |= seen[i] == hash;
             if (!have) {
@@ -539,7 +762,7 @@ static int replace(uint32_t addr, int bufw, int w, int h, int fmt, int swizzled,
         }
         return PSP_REPLACE_NONE;
     }
-    int r = PSP_REPLACE_NONE;
+    int r = PSP_REPLACE_NONE, late = 0;
     SDL_LockMutex(g_lock);
     pfile *f = &g_files[fi];
     switch (f->state) {
@@ -554,20 +777,39 @@ static int replace(uint32_t addr, int bufw, int w, int h, int fmt, int swizzled,
             *bytes = f->bytes;
             f->used = ++g_clock;
             g_hits++;
+            if (f->waits) {
+                const uint64_t ms = SDL_GetTicks() - f->waits;
+                g_waited += ms;
+                if (ms > g_worst) g_worst = ms;
+                f->waits = 0;
+            } else if (!f->drawn) g_intime++;
+            if (!f->drawn) { f->drawn = 1; g_undrawn -= f->bytes; }
             r = PSP_REPLACE_READY;
         }
         break;
     }
     case F_UNLOADED:
-        f->state = F_LOADING;
+    case F_AHEAD:
+        f->state = F_WANTED;
         g_queue[g_nq++] = fi;
         SDL_SignalCondition(g_wake);
         /* fall through */
+    case F_WANTED:
     case F_LOADING:
+        if (!f->waits) {
+            f->waits = SDL_GetTicks();
+            g_late++;
+            late = 1;
+            if (g_log) printf("texpack: drawn too early: %s%s\n", f->path, f->foreseen ? " (was asked for)" : "");
+        }
         r = PSP_REPLACE_PENDING;
         break;
     default:
         break;                                          /* F_FAILED: the game's own */
+    }
+    if (g_preload && r != PSP_REPLACE_NONE && (late || f->area != g_area)) {
+        f->area = g_area;
+        mhfu_texseen_note(fi, late || !f->foreseen);
     }
     SDL_UnlockMutex(g_lock);
     return r;
@@ -662,7 +904,20 @@ int mhfu_texpack_init(const char *root) {
 #else
     g_budget = (uint64_t)(mb ? atoi(mb) : 768) << 20;
 #endif
-    if (!g_lock || !g_wake || !g_queue || !SDL_CreateThread(loader, "texpack", NULL)) {
+    /* Reading and transcoding one takes a PC about 10 ms, so a new area's took a
+     * second or two one after the other. MHFU_TEXPACK_THREADS=<n>. */
+    const int cores = SDL_GetNumLogicalCPUCores();
+    const char *th = getenv("MHFU_TEXPACK_THREADS");
+#ifdef __ANDROID__
+    int threads = cores >= 4 ? 2 : 1;
+#else
+    int threads = cores >= 6 ? 4 : cores >= 4 ? 2 : 1;
+#endif
+    if (th && atoi(th) > 0) threads = atoi(th) < 16 ? atoi(th) : 16;
+    int started = 0;
+    if (g_lock && g_wake && g_queue)
+        while (started < threads && SDL_CreateThread(loader, "texpack", started ? (void *)1 : NULL)) started++;
+    if (!started) {
         printf("texpack: could not start its loader\n");
         return -1;
     }
@@ -671,10 +926,13 @@ int mhfu_texpack_init(const char *root) {
     for (int i = 0; style && i < g_naddons; i++)
         if (!strcmp(style, g_addons[i])) snprintf(g_addon, sizeof g_addon, "%s", style);
     if (g_naddons) printf("texpack: %d styles in ADDONS, %s in use\n", g_naddons, g_addon[0] ? g_addon : "MAIN's own");
+    const char *lg = getenv("MHFU_TEXPACK_LOG");
+    g_log = lg && *lg && *lg != '0';
+    preload_init(root, ini);
     psp_render_gl_set_replacer(replace);
     g_ntex = n;
-    printf("texpack: %d textures (%d files) from %s, %llu MB kept in memory at most\n", n, g_nfiles, ini,
-           (unsigned long long)(g_budget >> 20));
+    printf("texpack: %d textures (%d files) from %s, %llu MB kept in memory at most, %d loaders\n", n, g_nfiles, ini,
+           (unsigned long long)(g_budget >> 20), started);
     fflush(stdout);
     return 0;
 }
@@ -685,4 +943,10 @@ void mhfu_texpack_report(void) {
     if (!g_nfiles) return;
     printf("texpack: %d replaced uploads, %d textures not in the pack, %d files loaded, %d unreadable\n",
            g_hits, g_misses, g_loaded, g_failed);
+    /* Too early: drawn while its picture was not loaded yet, so the game's own was seen. */
+    printf("texpack: %d ready when first drawn, %d too early (%.0f ms on average), at most %llu MB in memory\n", g_intime,
+           g_late, g_late ? (double)g_waited / g_late : 0.0, (unsigned long long)(g_most >> 20));
+    if (!g_preload) return;
+    printf("texpack: ahead: %d asked for, %d dropped undrawn, %d without room\n", g_asked, g_unused, g_noroom);
+    save_seen();
 }

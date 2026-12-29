@@ -52,7 +52,7 @@ Questions, bug reports, finding other hunters: join the **[Discord server](https
 | **60 FPS (beta)** | Two ways: **Interpolation** (recommended): 60 pictures a second, one made between each two of the game's, so everything keeps its speed. **CWCheat**: the game itself at 60; some things run too fast, and a room plays at its slowest player's rate |
 | **One app, every release** | Europe, USA, Japan and the FUComplete translation from one launcher and one app, told from your disc; every release can share a room |
 | **Mods** | Widescreen, CWCheat cheats, and built-in mods: Target Camera + Crosshair, Damage Numbers, Gathering Node Indicators |
-| **Texture packs** | HD packs made for PPSSPP (PNG or KTX2, with their style variants), optional |
+| **Texture packs** | HD packs made for PPSSPP (PNG or KTX2, with their style variants), optional. Loaded ahead, while the game still reads the area, monster or armour from its disc, so the originals do not show first; what cannot be foreseen is remembered per area for the next visit |
 | **Android** | Touch buttons you can move and resize, a swipe camera, weapon buttons that change with your weapon, a save folder you choose |
 | **PC launcher** | Windows and Linux: profiles, upscaling, fullscreen, borderless window (Windows), key bindings, controller tester, RetroAchievements, update check, log |
 | **Linux and Steam Deck** | A native x86_64 build with the same launcher; the Deck's controls, R3 for the menu, touch screen, mouse camera |
@@ -109,7 +109,7 @@ The 32-bit Android build is new (v0.5.0): checked on a Poco X3 Pro, not yet on a
 | Save data | ![88%](https://img.shields.io/badge/88%25-brightgreen?style=flat-square) | save and load; saves from a PSP or PPSSPP (encrypted) load too; the last 6 saves are kept as backups to go back to; on Android a save folder of your choice, kept in sync |
 | Multiplayer (ad hoc over rooms) | ![88%](https://img.shields.io/badge/88%25-brightgreen?style=flat-square) | LAN and internet rooms, passcodes, chat, ping, 60 fps rooms, every release in one room with its name shown; Gathering Hall and quests together; movement in the hall lags |
 | Mods | ![80%](https://img.shields.io/badge/80%25-brightgreen?style=flat-square) | widescreen, CWCheat cheats, three built-in code mods in every release |
-| Texture packs | ![70%](https://img.shields.io/badge/70%25-yellow?style=flat-square) | PPSSPP packs (quick/xxh32/xxh64 hashes, PNG, KTX2 as ASTC/BC7), styles from ADDONS; tested on PC, not yet on a phone |
+| Texture packs | ![70%](https://img.shields.io/badge/70%25-yellow?style=flat-square) | PPSSPP packs (quick/xxh32/xxh64 hashes, PNG, KTX2 as ASTC/BC7), styles from ADDONS, loaded ahead of the drawing (`MHFU_TEXPACK_PRELOAD=0` turns that off); tested on PC, not yet on a phone |
 | Performance | ![50%](https://img.shields.io/badge/50%25-yellow?style=flat-square) | being worked on for low-end phones: the GE's vertex work is done on the CPU; vertex reads made direct, lighting prepared once per draw, multi-core drawing (on 4+ cores), graphics memory kept within limits |
 | RetroAchievements | ![70%](https://img.shields.io/badge/70%25-yellow?style=flat-square) | sign-in, game identified, unlock toasts (softcore); not yet checked against a real unlock |
 | Gameplay coverage | ![40%](https://img.shields.io/badge/40%25-yellow?style=flat-square) | village life, full quests, the Gathering Hall together; more maps and monsters untested |
@@ -411,6 +411,8 @@ yet, GE work, and a framebuffer capture. A `dispatch miss` names an address that
   **[nlohmann/json](https://github.com/nlohmann/json)** (MIT), **[stb](https://github.com/nothings/stb)** (MIT / public domain)
 - **[Whetstone](https://github.com/vallode/mhfu-blacksmith/tree/HEAD/packages/whetstone)** by vallode (GPL 3 or later): how to change
   equipment safely in an online Gathering Hall (`host/hall_equip.c`)
+- **[FreedomUniteRecomp-Pi4](https://github.com/JeffQCD/FreedomUniteRecomp-Pi4)** by JeffQCD (GPL 3): the idea of remembering per area
+  which textures of a pack were used (`host/texpack_seen.c`)
 - **Touch button icons** by Lorc, Delapouite and SeregaCthtuf, [game-icons.net](https://game-icons.net) (CC BY 3.0)
 - The **"60 FPS" cheat** and the **CWCheat Database** by the PSP cheat community; the built-in code mods by the MHFU
   modding community
