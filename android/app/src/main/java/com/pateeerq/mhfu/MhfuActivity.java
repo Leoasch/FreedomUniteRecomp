@@ -44,6 +44,9 @@ public class MhfuActivity extends SDLActivity {
     private static boolean checked;     // once per process: the quiet update check at start
     private WifiManager.MulticastLock multicast;
     private static final int PICK_SAVES = 31, PICK_TEXTURES = 32;
+    /** The game is there, maybe in the background: no save may be fetched under it (CloudDialogs). */
+    static volatile boolean alive;
+    private CloudDialogs.Sender cloud;
     /** What the game writes to its memory stick, to the save folder (SaveSync): every few seconds. */
     private android.os.HandlerThread savesThread;
     private android.os.Handler saves;
@@ -94,7 +97,9 @@ public class MhfuActivity extends SDLActivity {
         String user = ra().getString("user", ""), token = ra().getString("token", "");
         try {
             if (!user.isEmpty() && !token.isEmpty()) { Os.setenv("MHFU_RA_USER", user, true); Os.setenv("MHFU_RA_TOKEN", token, true); }
+            if (CloudDialogs.ON) Os.setenv("MHFU_CLOUD", "1", true);        // the menu shows "Cloud save"
         } catch (Exception ignored) { }
+        alive = true;
         super.onCreate(saved);
         // Rooms on the LAN are found by UDP broadcast, which Wi-Fi drops without this.
         try {
@@ -108,6 +113,13 @@ public class MhfuActivity extends SDLActivity {
         savesThread.start();
         saves = new android.os.Handler(savesThread.getLooper());
         saves.postDelayed(pushSaves, 4000);
+        if (CloudDialogs.ON) cloud = new CloudDialogs.Sender(this);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (cloud != null) cloud.resumed();
     }
 
     @Override
@@ -167,8 +179,10 @@ public class MhfuActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         if (saves != null) { SaveSync.push(this); saves.removeCallbacksAndMessages(null); savesThread.quitSafely(); }
+        if (cloud != null) cloud.end();
         if (multicast != null && multicast.isHeld()) multicast.release();
         super.onDestroy();
+        alive = false;
     }
 
     @Override
@@ -350,6 +364,9 @@ public class MhfuActivity extends SDLActivity {
             System.exit(0);
         }, 200);
     }
+
+    /** "Cloud save": signing in to Google Drive, and how the last sync went. */
+    public void openCloudSave() { runOnUiThread(() -> CloudDialogs.open(this, this::restart)); }
 
     /** "Save backups": the saves before the one there is now, to go back to. */
     public void openSaveBackups() {
