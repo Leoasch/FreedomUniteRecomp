@@ -1,7 +1,8 @@
 // The launcher's cloud save (launcher/cloud.cpp) without the launcher, a step at a time:
-//   mhfu_cloudcheck DIR signin | sync | send | here | cloud | out [...]
+//   mhfu_cloudcheck DIR signin | sync | send | here | cloud | out | back [...]
 // DIR/state has the sign-in and the base, DIR/root the profile. "send" may not fetch
-// (as while playing); "here" and "cloud" answer the question the sync before asked.
+// (as while playing); "here" and "cloud" answer the question the sync before asked; "back"
+// goes back to the newest backup, as the Save backups menus do.
 // tools/cloud_check.py runs it, and the phone's CloudSave.java, against a stand-in for
 // Google (MHFU_CLOUD_TEST=http://127.0.0.1:port).
 #include <chrono>
@@ -19,7 +20,7 @@ static void show(const std::string &code, const std::string &url) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 3) return printf("usage: mhfu_cloudcheck DIR signin|sync|send|skip|here|cloud|out...\n"), 2;
+    if (argc < 3) return printf("usage: mhfu_cloudcheck DIR signin|sync|send|skip|here|cloud|out|back...\n"), 2;
     mhfu_saves_paths_utf8();
     const std::string dir = std::filesystem::absolute(argv[1]).generic_u8string();
     std::error_code e;
@@ -33,6 +34,11 @@ int main(int argc, char **argv) {
         const std::string c = argv[i];
         if (c == "signin") r = cloud::sign_in_now(show);
         else if (c == "out") { cloud::sign_out(); r = 0; }
+        else if (c == "back") {
+            mhfu_save_backup b[MHFU_SAVES_LIST];
+            char err[300] = "no backup";
+            r = mhfu_saves_list((dir + "/root").c_str(), b, MHFU_SAVES_LIST) > 0 && !mhfu_saves_restore((dir + "/root").c_str(), &b[0], 0, err, sizeof err) ? 0 : 4;
+        }
         else if (c == "skip") {                 // the player does not wait: nothing may be fetched after that
             cloud::sync(true);
             std::this_thread::sleep_for(std::chrono::milliseconds(600));

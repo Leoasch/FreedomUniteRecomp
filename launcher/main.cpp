@@ -560,23 +560,27 @@ static bool profile_in_play(bool ask_now = false) {
 static void backups_popup() {
     static mhfu_save_backup list[MHFU_SAVES_LIST];
     static int n, sel;
-    static std::string msg, root;
-    static bool failed;
+    static std::string msg, root, saved;
+    static bool failed, was_in_play;
+    char when[64];
     auto reload = [&] {
+        const mhfu_save_backup picked = sel >= 0 && sel < n ? list[sel] : mhfu_save_backup{};
         root = paths::profile_root(g_cfg.profile);
         n = mhfu_saves_list(root.c_str(), list, MHFU_SAVES_LIST);
         sel = -1;
+        for (int i = 0; i < n; i++) if (!strcmp(list[i].id, picked.id) && !strcmp(list[i].save, picked.save)) sel = i;
+        mhfu_save_backup now;
+        saved.clear();
+        if (n && mhfu_saves_current(root.c_str(), list[0].save, &now)) { mhfu_saves_when(&now, when, sizeof when); saved = when; }
     };
+    const bool in_play = profile_in_play();
     if (!ImGui::BeginPopupModal("Save backups", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    if (ImGui::IsWindowAppearing()) { reload(); msg.clear(); failed = false; }
+    if (was_in_play && !in_play) reload();          // the game that ran may have saved
+    was_in_play = in_play;
+    if (ImGui::IsWindowAppearing()) { sel = -1; reload(); msg.clear(); failed = false; }
     heading("Go back to a save");
     ImGui::Text("Profile: %s", g_cfg.profile.c_str());
-    char when[64];
-    mhfu_save_backup now;
-    if (n && mhfu_saves_current(root.c_str(), list[0].save, &now)) {
-        mhfu_saves_when(&now, when, sizeof when);
-        ImGui::Text("Your save now: %s", when);
-    }
+    if (!saved.empty()) ImGui::Text("Your save now: %s", saved.c_str());
     ImGui::Spacing();
     if (!n) ImGui::TextColored(C_DIM, "No backups yet. Each time you save in the game, the save before it is kept, up to %d.", MHFU_SAVES_KEPT);
     bool several = false;
@@ -589,7 +593,6 @@ static void backups_popup() {
     ImGui::Spacing();
     if (n) ImGui::TextColored(C_DIM, "The save you have now is kept as a backup too, so you can return to it.");
     if (!msg.empty()) ImGui::TextColored(failed ? C_BAD : C_OK, "%s", msg.c_str());
-    const bool in_play = profile_in_play();
     if (in_play) ImGui::TextColored(C_WARN, "%s", SAVES_IN_PLAY);
     ImGui::BeginDisabled(sel < 0 || in_play);
     if (ImGui::Button("Go back to it")) {
@@ -601,6 +604,7 @@ static void backups_popup() {
             mhfu_saves_disown();
             if (!failed) cloud::sync(false);        // it is the newest one now: to the cloud save too
             msg = failed ? std::string(err) : std::string("Done: your save is the one from ") + when + ".";
+            sel = -1;
             reload();
             g_recheck = true;
         }

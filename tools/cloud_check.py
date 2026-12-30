@@ -106,10 +106,14 @@ class Dev:
         shutil.rmtree(self.dir, ignore_errors=True); os.makedirs(self.dir)
         self.live = os.path.join(self.dir, 'root', 'ms', 'PSP', 'SAVEDATA', SAVE)
         self.kept = os.path.join(self.dir, 'root', 'save-backups', SAVE)
-    def play(self, n):
-        os.makedirs(self.live, exist_ok=True)
+    def play(self, n, ago=60):
+        os.makedirs(self.live, exist_ok=True); t = time.time() - ago + n / 100
         for k, v in save(n).items():
-            p = os.path.join(self.live, k); open(p, 'wb').write(v); os.utime(p, (time.time() - 60 + n / 100,) * 2)
+            p = os.path.join(self.live, k); open(p, 'wb').write(v); os.utime(p, (t, t))
+        return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t))
+    def back(self):                                    # to the newest backup, which savekeep.c does on both
+        eq(subprocess.run([EXE, self.dir, 'back'], stdout=subprocess.DEVNULL, env=dict(os.environ, MHFU_CLOUD_TEST=self.g.url), timeout=60).returncode, 0, 'back to a backup')
+    def age(self): return time.time() - min(os.path.getmtime(os.path.join(self.live, k)) for k in os.listdir(self.live))
     def start(self, *cmds):
         return subprocess.Popen(([EXE] if self.kind == 'pc' else JAVA) + [self.dir, *cmds], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 env=dict(os.environ, MHFU_CLOUD_TEST=self.g.url), text=True, encoding='utf-8', errors='replace')
@@ -123,10 +127,11 @@ class Dev:
         except OSError: return None
         n = int(f['MHP2NDG.BIN'].split()[1]); assert f == save(n), 'the save here is not whole'
         return n
-    def backups(self):
+    def backups(self, when=False):
         if not os.path.isdir(self.kept): return []
         o = []
         for d in sorted(os.listdir(self.kept), reverse=True):
+            if when: o.append('%s-%s-%s %s:%s:%s' % re.fullmatch(r'\d+-(....)(..)(..)-(..)(..)(..)', d).groups()); continue
             f = {k: open(os.path.join(self.kept, d, k), 'rb').read() for k in os.listdir(os.path.join(self.kept, d))}
             n = int(f['MHP2NDG.BIN'].split()[1]); assert f == save(n), 'a backup is not whole'; o.append(n)
         return o
@@ -194,6 +199,16 @@ def damaged_kept(g, a, b):
     eq(b.run('sync'), 0, 'then all is well'); assert 'damaged' not in b.out, b.out
     b.play(6); f['content'], f['appProperties']['sha'] = good[:1000000], sha; eq(b.run('sync', 'here'), 0, 'half a zip'); eq((cloud_has(g), sorted(map(len, zips()))), (6, sorted([len(bad), 1000000])), 'kept too')
     b.play(7); f['content'], f['appProperties']['sha'] = b'', sha; eq(b.run('sync', 'here'), 0, 'an empty file'); eq((cloud_has(g), len(zips())), (7, 2), 'nothing there to keep'); assert 'empty' in b.out, b.out
+def times(g, a, b):
+    """A save shows when it was made, wherever it went since. Its files are new all the same: for Android's save folder the newer file wins."""
+    def shown(t): x = time.strptime(t, '%Y-%m-%d %H:%M:%S'); return '%d %s' % (x.tm_mday, time.strftime('%b %Y, %H:%M:%S', x))
+    one = a.play(1, 90000); a.run('signin', 'sync'); eq(g.save()['appProperties']['saved'], one, 'in Drive'); b.run('signin', 'sync'); eq((b.has(), b.age() < 60), (1, True), 'fetched just now')
+    two = a.play(2, 50000); a.run('sync'); b.run('sync'); eq((b.has(), b.backups(True)), (2, [one]), 'the one fetched before is kept with its time')
+    b.back(); eq((b.has(), b.age() < 60, b.backups(True)), (1, True, [two, one]), 'back to it'); three = a.play(3, 40000); a.run('sync'); time.sleep(1.6)
+    eq(b.run('sync'), 1, 'both new: asks'); assert 'here %s | cloud %s (' % (shown(one), shown(three)) in b.out, b.out
+    eq(b.run('sync', 'here'), 0, 'keep the older one'); eq((g.save()['appProperties']['saved'], cloud_has(g), b.backups(True)[0]), (one, 1, three), 'sent with its time')
+    eq(a.run('sync'), 0, 'the other fetches'); eq((a.has(), a.age() < 60), (1, True), 'it'); four = a.play(4, 30000); g.save()['appProperties']['sha'] = 'f' * 64
+    eq(a.run('sync'), 1, 'a save made after that'); assert 'here %s |' % shown(four) in a.out, a.out
 def lines(g, a, b):
     a.play(1); a.run('signin', 'sync'); b.play(1); b.run('signin', 'sync'); a.play(2); a.run('sync')
     def cut(h, m, p, q):
@@ -252,7 +267,7 @@ def killed(g, a, b):
     eq(whole, 12, 'whole each time'); eq(b.run('sync') in (0, 1), True, 'then on')
 
 
-CHECKS = [there_and_back, ask_here, ask_cloud, ask_moved, playing, damaged, damaged_kept, lines, slow, skipped, sign_ins, full, race, gone, killed]
+CHECKS = [there_and_back, ask_here, ask_cloud, ask_moved, playing, damaged, damaged_kept, times, lines, slow, skipped, sign_ins, full, race, gone, killed]
 
 def one(job):
     f, x, y = job; g = Google(); t = time.time()

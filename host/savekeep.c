@@ -393,10 +393,91 @@ static int kept(const char *root, const char *save, mhfu_save_backup *out) {
     return k;
 }
 
-/* When it was saved: its newest file's time. */
-static int saved_at(const char *dir, mhfu_save_backup *b) {
+/* ---- when a save was made ----
+ * Its files' time, except for one that came back, whose files are as new as its coming.
+ * root/save-backups/times.txt has the last of those, newest first: what is in it, and when
+ * it was made. A line counts only for a save with just that in it. */
+#define TIMES "%s/save-backups/times.txt"
+#define TIMES_MAX 16
+
+/* A file's name, size and bytes in a number (FNV-1a); a save's is the sum. */
+static unsigned long long mix(unsigned long long h, const void *data, size_t n) {
+    const unsigned char *p = data;
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ULL;
+    return h;
+}
+static unsigned long long file_print(const char *name, const void *data, size_t n) {
+    char size[24];
+    snprintf(size, sizeof size, "%llu", (unsigned long long)n);
+    return mix(mix(mix(14695981039346656037ULL, name, strlen(name) + 1), size, strlen(size) + 1), data, n);
+}
+static int save_print(const char *dir, char (*names)[NAME_CAP], int n, unsigned long long *out) {
+    *out = 0;
+    for (int i = 0; i < n; i++) {
+        char p[PATH_CAP];
+        size_t size;
+        snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+        void *b = whole(p, &size);
+        if (!b) return 0;
+        *out += file_print(names[i], b, size);
+        free(b);
+    }
+    return 1;
+}
+
+typedef struct { unsigned long long print; mhfu_save_backup at; } made;
+
+static int times_read(const char *root, made *out) {
+    char p[PATH_CAP];
+    int n = 0;
+    snprintf(p, sizeof p, TIMES, root);
+    FILE *f = open_file(p, 0);
+    if (!f) return 0;
+    for (char line[80]; n < TIMES_MAX && fgets(line, sizeof line, f);) {
+        mhfu_save_backup *b = &out[n].at;
+        memset(&out[n], 0, sizeof *out);
+        if (sscanf(line, "%llx %4d-%2d-%2d %2d:%2d:%2d", &out[n].print, &b->year, &b->month, &b->day, &b->hour, &b->minute, &b->second) == 7) n++;
+    }
+    fclose(f);
+    return n;
+}
+
+/* Before the save takes its place: a line for one that then does not come is no harm. Where
+ * it cannot be written the save still comes, and shows when it came. */
+static void remember(const char *root, unsigned long long print, const mhfu_save_backup *when) {
+    made all[TIMES_MAX + 1];
+    char p[PATH_CAP], text[(TIMES_MAX + 1) * 64];
+    size_t at = 0;
+    if (when->year < 1980 || when->year > 9999 || when->month < 1 || when->month > 12 || when->day < 1 || when->day > 31 ||
+        when->hour < 0 || when->hour > 23 || when->minute < 0 || when->minute > 59 || when->second < 0 || when->second > 60) return;
+    all[0].print = print;
+    all[0].at = *when;
+    const int n = times_read(root, all + 1) + 1;
+    for (int i = 0, k = 0; i < n && k < TIMES_MAX; i++) {
+        const mhfu_save_backup *b = &all[i].at;
+        if (i && all[i].print == print) continue;
+        at += (size_t)snprintf(text + at, sizeof text - at, "%016llx %04d-%02d-%02d %02d:%02d:%02d\n", all[i].print,
+                               b->year, b->month, b->day, b->hour, b->minute, b->second);
+        k++;
+    }
+    snprintf(p, sizeof p, "%s/save-backups", root);
+    make_dir(p);
+    snprintf(p, sizeof p, TIMES, root);
+    put_whole(p, text, at);
+}
+
+static int saved_at(const char *root, const char *dir, mhfu_save_backup *b) {
     static char names[FILES][NAME_CAP];
-    const int n = save_files(dir, names);
+    made all[TIMES_MAX];
+    unsigned long long print;
+    const int n = save_files(dir, names), m = n > 0 ? times_read(root, all) : 0;
+    if (m && save_print(dir, names, n, &print))
+        for (int i = 0; i < m; i++) if (all[i].print == print) {
+            const mhfu_save_backup *a = &all[i].at;
+            b->year = a->year; b->month = a->month; b->day = a->day;
+            b->hour = a->hour; b->minute = a->minute; b->second = a->second;
+            return 1;
+        }
     struct tm best = { 0 };
     int have = 0;
     for (int i = 0; i < n; i++) {
@@ -433,7 +514,7 @@ static int put_aside(const char *root, const char *save) {
     live_dir(root, save, live);
     int n = save_files(live, names);
     if (n < 0) return -1;
-    if (!n || !saved_at(live, &b)) return 0;
+    if (!n || !saved_at(root, live, &b)) return 0;
     kept_dir(root, save, dir);
     const int k = kept(root, save, all);
     if (k) {
@@ -489,7 +570,7 @@ int mhfu_saves_current(const char *root, const char *save, mhfu_save_backup *out
     snprintf(out->save, sizeof out->save, "%s", save);
     live_dir(root, save, dir);
     lock();
-    const int r = saved_at(dir, out);
+    const int r = saved_at(root, dir, out);
     unlock();
     return r;
 }
@@ -551,6 +632,8 @@ static int restore(const char *root, const mhfu_save_backup *b, char *err, size_
         snprintf(err, cap, "The backup could not be copied back, so nothing was changed. Is the disk full?");
         return -1;
     }
+    unsigned long long print;
+    if (save_print(from, names, n, &print)) remember(root, print, &check);
     if (swap_in(live, names, n, err, cap) != 0) return -1;
     prune(root, b->save);
     return 0;
@@ -598,7 +681,7 @@ static int take_names(const char *save, const mhfu_save_file *f, int n, char (*n
     return total ? 0 : -1;
 }
 
-static int take(const char *root, const char *save, const mhfu_save_file *f, int n, char *err, size_t cap) {
+static int take(const char *root, const char *save, const mhfu_save_file *f, int n, const mhfu_save_backup *when, char *err, size_t cap) {
     static char names[FILES][NAME_CAP];
     char live[PATH_CAP], q[PATH_CAP];
     if (take_names(save, f, n, names) != 0) { snprintf(err, cap, "That is not a save. Nothing was changed."); return -1; }
@@ -614,17 +697,20 @@ static int take(const char *root, const char *save, const mhfu_save_file *f, int
         snprintf(err, cap, "The save could not be written, so nothing was changed. Is the disk full?");
         return -1;
     }
+    unsigned long long print = 0;
+    for (int i = 0; i < n; i++) print += file_print(names[i], f[i].data, f[i].size);
+    if (when) remember(root, print, when);
     if (swap_in(live, names, n, err, cap) != 0) return -1;
     prune(root, save);
     return 0;
 }
 
-int mhfu_saves_take(const char *root, const char *save, const mhfu_save_file *f, int n, char *err, size_t cap) {
+int mhfu_saves_take(const char *root, const char *save, const mhfu_save_file *f, int n, const mhfu_save_backup *when, char *err, size_t cap) {
     if (cap) err[0] = 0;
     lock();
     int r = -1;
     if (g_frozen) snprintf(err, cap, "The game is closing already.");
-    else r = take(root, save, f, n, err, cap);
+    else r = take(root, save, f, n, when, err, cap);
     unlock();
     return r;
 }

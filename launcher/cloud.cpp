@@ -116,7 +116,7 @@ static std::string fingerprint(std::vector<File> &files) {
 static bool is_part(const std::string &n) { return n.size() >= 5 && !n.compare(n.size() - 5, 5, ".part"); }
 
 // Each file's size and time in one line: it changes when the game saves. `age`: seconds since the last write.
-static std::string signature(const fs::path &dir, double &age, std::string *when) {
+static std::string signature(const fs::path &dir, double &age) {
     std::map<std::string, std::string> all;
     std::error_code e;
     fs::file_time_type newest{};
@@ -131,17 +131,6 @@ static std::string signature(const fs::path &dir, double &age, std::string *when
         newest = std::max(newest, t);
     }
     age = all.empty() ? 1e9 : std::chrono::duration<double>(fs::file_time_type::clock::now() - newest).count();
-    if (when) {
-        WIN32_FILE_ATTRIBUTE_DATA a;
-        SYSTEMTIME u, t;
-        when->clear();
-        if (GetFileAttributesExW((dir / MAIN_FILE).c_str(), GetFileExInfoStandard, &a) &&
-            FileTimeToSystemTime(&a.ftLastWriteTime, &u) && SystemTimeToTzSpecificLocalTime(NULL, &u, &t)) {
-            char b[40];
-            snprintf(b, sizeof b, "%04d-%02d-%02d %02d:%02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-            *when = b;
-        }
-    }
     std::string o;
     for (auto &f : all) o += f.first + "=" + f.second + ";";
     return o;
@@ -155,7 +144,7 @@ static bool read_save(const What &w, Save &s) {
     for (int i = 0; i < 25; i++, Sleep(200)) {
         double age;
         s = Save();
-        const std::string before = signature(dir, age, &s.when);
+        const std::string before = signature(dir, age);
         if (before.empty()) return true;                            // none
         if (age >= 0 && age < 1.5) continue;
         bool ok = true;
@@ -168,7 +157,13 @@ static bool read_save(const What &w, Save &s) {
             ok = ok && read_file(it->path(), f.data);
             s.files.push_back(std::move(f));
         }
-        if (!ok || e || signature(dir, age, nullptr) != before) continue;
+        mhfu_save_backup b;                                         // not the files' time: the save may have come back
+        if (mhfu_saves_current(w.root.c_str(), w.save.c_str(), &b)) {
+            char t[80];
+            snprintf(t, sizeof t, "%04d-%02d-%02d %02d:%02d:%02d", b.year, b.month, b.day, b.hour, b.minute, b.second);
+            s.when = t;
+        }
+        if (!ok || e || signature(dir, age) != before) continue;
         for (auto &f : s.files) s.have |= f.name == MAIN_FILE && !f.data.empty();
         if (s.have) s.sha = fingerprint(s.files);
         return !s.have || !s.sha.empty();
@@ -257,13 +252,13 @@ static View g_view;
 static std::string g_refresh;           // the sign-in
 static std::string g_access;            // ... and the hour's pass made from it
 static std::chrono::steady_clock::time_point g_access_until;
-static struct { std::string tag, profile, base, saved, device; } g_link;    // cloud.json
+static struct { std::string tag, profile, base, device; } g_link;    // cloud.json
 
 static std::string link_path() { return (P(g_dir) / "cloud.json").u8string(); }
 static std::string key_path() { return (P(g_dir) / "google.bin").u8string(); }
 
 static void link_write() {
-    const json j = {{"tag", g_link.tag}, {"profile", g_link.profile}, {"base", g_link.base}, {"saved", g_link.saved}, {"device", g_link.device}};
+    const json j = {{"tag", g_link.tag}, {"profile", g_link.profile}, {"base", g_link.base}, {"device", g_link.device}};
     const std::string s = j.dump(1, ' ', false, json::error_handler_t::replace);
     mhfu_file_put(link_path().c_str(), s.data(), s.size());
 }
@@ -298,7 +293,7 @@ void init(const std::string &dir) {
     g_refresh = key_read();
     if (read_file(P(link_path()), s)) {
         const json j = parse(s);
-        g_link = {str(j, "tag"), str(j, "profile"), str(j, "base"), str(j, "saved"), str(j, "device")};
+        g_link = {str(j, "tag"), str(j, "profile"), str(j, "base"), str(j, "device")};
     }
 }
 
@@ -484,14 +479,13 @@ static std::vector<mhfu_save_file> views(const std::vector<File> &files) {
 
 static Res run(bool may_fetch, Choice choice, std::string &text, int &tone) {
     What w;
-    std::string base, base_saved, why;
+    std::string base, why;
     {
         std::lock_guard<std::mutex> l(g_lock);
         if (g_refresh.empty()) { text = "Sign in again to keep your cloud save going."; tone = 2; return SIGNED_OUT; }
         if (!linked_locked()) return OK;
         w = g_what;
         base = g_link.base;
-        base_saved = g_link.saved;
         g_view.ask = g_view.stop = g_view.tell = g_view.fetching = false;
     }
     auto fail = [&](Res r) {
@@ -500,17 +494,16 @@ static Res run(bool may_fetch, Choice choice, std::string &text, int &tone) {
              : r == OFFLINE ? "Google Drive could not be reached (" + why + ")." : "Cloud save: " + why + ".";
         return r;
     };
-    auto keep = [&](const std::string &sha, const std::string &saved, const std::string &device) {
+    auto keep = [&](const std::string &sha, const std::string &device) {
         std::lock_guard<std::mutex> l(g_lock);
         if (g_link.tag != w.tag || g_link.profile != w.profile) return;
-        g_link.base = sha; g_link.saved = saved; g_link.device = device;
+        g_link.base = sha; g_link.device = device;
         link_write();
     };
 
     Save here;
     Remote there;
     if (!read_save(w, here)) { why = "the save on this PC could not be read"; return fail(FAILED); }
-    if (here.have && here.sha == base && !base_saved.empty()) here.when = base_saved;   // fetched: its file's time is the fetch's
     Res r = find(w.tag, there, why);
     if (r != OK) return fail(r);
 
@@ -531,7 +524,7 @@ static Res run(bool may_fetch, Choice choice, std::string &text, int &tone) {
         return ASK;
     }
     if (act == Act::None) {
-        if (there.have && here.sha != base) keep(here.sha, there.when, there.device);
+        if (there.have && here.sha != base) keep(here.sha, there.device);
         text = there.have ? "Your save is the same here and in Google Drive." : "No save to send yet.";
         tone = 1;
         return OK;
@@ -550,9 +543,9 @@ static Res run(bool may_fetch, Choice choice, std::string &text, int &tone) {
         if (!mhfu_saves_own(w.root.c_str())) return not_now();
         struct Disown { ~Disown() { mhfu_saves_disown(); } } disown;
         double age;
-        const std::string sig = signature(save_dir(w), age, nullptr);
+        const std::string sig = signature(save_dir(w), age);
         Save again;
-        if (!read_save(w, again) || again.sha != here.sha || signature(save_dir(w), age, nullptr) != sig) {
+        if (!read_save(w, again) || again.sha != here.sha || signature(save_dir(w), age) != sig) {
             why = "the save on this PC changed meanwhile, so nothing was fetched";
             return fail(FAILED);
         }
@@ -560,13 +553,15 @@ static Res run(bool may_fetch, Choice choice, std::string &text, int &tone) {
         if (!g_phase.compare_exchange_strong(free_, 2)) { text = "Skipped."; return OK; }
         char err[300];
         auto v = views(files);
-        if (mhfu_saves_take(w.root.c_str(), w.save.c_str(), v.data(), (int)v.size(), err, sizeof err) != 0) {
+        mhfu_save_backup made;
+        const bool known = when_of(there.when, made);
+        if (mhfu_saves_take(w.root.c_str(), w.save.c_str(), v.data(), (int)v.size(), known ? &made : nullptr, err, sizeof err) != 0) {
             std::lock_guard<std::mutex> l(g_lock);
             g_view.stop = true;
             text = err; tone = 3;
             return FAILED;
         }
-        keep(there.sha, there.when, there.device);
+        keep(there.sha, there.device);
         text = "Your save from " + show(there.when) + (there.device.empty() ? "" : " (" + there.device + ")") + " was fetched from Google Drive.";
         tone = 1;
         return OK;
@@ -607,7 +602,7 @@ static Res run(bool may_fetch, Choice choice, std::string &text, int &tone) {
         return ASK;
     }
     if ((r = upload(w, here, "PC", there, why)) != OK) return fail(r);
-    keep(here.sha, here.when, "PC");
+    keep(here.sha, "PC");
     SYSTEMTIME t;
     char at[16];
     GetLocalTime(&t);
@@ -631,7 +626,7 @@ static int g_wait = 30;
 static std::string sig_now(double &age) {
     What w;
     { std::lock_guard<std::mutex> l(g_lock); w = g_what; }
-    return signature(save_dir(w), age, nullptr);
+    return signature(save_dir(w), age);
 }
 
 static Res one(bool may_fetch, Choice choice) {
@@ -705,7 +700,7 @@ void select(const What &what) {
 }
 
 static void link_to_current() {                 // g_lock held
-    g_link = {g_what.tag, g_what.profile, "", "", ""};
+    g_link = {g_what.tag, g_what.profile, "", ""};
     link_write();
 }
 

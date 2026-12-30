@@ -54,7 +54,10 @@ int  mhfu_saves_backup(const char *root, const char *save);
 /* The backups, newest first; how many. */
 int  mhfu_saves_list(const char *root, mhfu_save_backup *out, int max);
 
-/* When the save there is now was saved, in *out; 0 if there is none. */
+/* When the save there is now was made, in *out; 0 if there is none. That is its files' time,
+ * unless it came back from a backup or from elsewhere: then it is the time it was made,
+ * and its files stay new (for Android's save folder, SaveSync, the newer file wins).
+ * Reads the whole save: not for every frame. */
 int  mhfu_saves_current(const char *root, const char *save, mhfu_save_backup *out);
 
 /* Back to a backup. The save there is now becomes a backup first, or nothing is changed.
@@ -63,9 +66,10 @@ int  mhfu_saves_current(const char *root, const char *save, mhfu_save_backup *ou
 int  mhfu_saves_restore(const char *root, const mhfu_save_backup *b, int freeze, char *err, size_t cap);
 
 /* A save from elsewhere (the cloud), whole in memory, takes the place of the one there
- * is now, which becomes a backup first, or nothing is changed. 0 done; -1: `err`. */
+ * is now, which becomes a backup first, or nothing is changed. It was made at `when` (NULL:
+ * not known). 0 done; -1: `err`. */
 typedef struct { const char *name; const void *data; size_t size; } mhfu_save_file;
-int  mhfu_saves_take(const char *root, const char *save, const mhfu_save_file *f, int n, char *err, size_t cap);
+int  mhfu_saves_take(const char *root, const char *save, const mhfu_save_file *f, int n, const mhfu_save_backup *when, char *err, size_t cap);
 /* ... or only becomes the newest backup, saved at `when`. 0 done, -1 failed. */
 int  mhfu_saves_take_aside(const char *root, const char *save, const mhfu_save_file *f, int n, const mhfu_save_backup *when);
 

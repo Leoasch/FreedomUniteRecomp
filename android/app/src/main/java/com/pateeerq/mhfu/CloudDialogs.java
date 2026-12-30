@@ -46,13 +46,17 @@ final class CloudDialogs {
                 e.putString(key(k), v).commit();
             }
         };
-        CloudSave.Keep keep = (root, save, names, data, when) -> {
-            try {
-                System.loadLibrary(r.library());                // before the game's screen does
-            } catch (UnsatisfiedLinkError e) {
-                return "The save could not be written, so nothing was changed.";
+        CloudSave.Keep keep = new CloudSave.Keep() {
+            private boolean loaded() {
+                try {
+                    System.loadLibrary(r.library());            // before the game's screen does
+                    return true;
+                } catch (UnsatisfiedLinkError e) { return false; }
             }
-            return CloudKeep.put(root, save, names, data, when);
+            @Override public String take(String root, String save, String[] names, byte[][] data, int[] when, boolean aside) {
+                return loaded() ? CloudKeep.put(root, save, names, data, when, aside) : "The save could not be written, so nothing was changed.";
+            }
+            @Override public String when(String root, String save) { return loaded() ? CloudKeep.made(root, save) : null; }
         };
         one = new CloudSave(store, keep, BuildConfig.GOOGLE_ID, BuildConfig.GOOGLE_SECRET, r.tag,
                 r.tag.equals("FUC") ? "ULUS10391" : r.gameId, new File(c.getExternalFilesDir(null), "root"),

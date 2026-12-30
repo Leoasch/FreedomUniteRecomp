@@ -41,8 +41,13 @@ final class CloudSave {
 
     /** Where the sign-in and the base are kept: the app's private preferences. */
     interface Store { String get(String key); void put(String key, String value); }
-    /** host/savekeep.c's: a save takes the place of the one here, or (when not null) only becomes a backup. null when it worked. */
-    interface Keep { String take(String root, String save, String[] names, byte[][] data, int[] when); }
+    /** host/savekeep.c's. */
+    interface Keep {
+        /** A save, made at `when` (null: not known), takes the place of the one here, or (aside) only becomes a backup. null when it worked. */
+        String take(String root, String save, String[] names, byte[][] data, int[] when, boolean aside);
+        /** "2026-12-28 17:40:05": when the save here was made, which its files need not say. null: not known. */
+        String when(String root, String save);
+    }
     interface ShowCode { void show(String code, String url); }
 
     private static final String SCOPE = "https://www.googleapis.com/auth/drive.file", MAIN_FILE = "MHP2NDG.BIN";
@@ -82,7 +87,7 @@ final class CloudSave {
 
     // ---- the save here --------------------------------------------------------------------
 
-    private static final class Local { boolean have; String sha = "", when = ""; final TreeMap<String, byte[]> files = new TreeMap<>(); }
+    private static final class Local { boolean have; String sha = "", sig = "", fileTime = ""; final TreeMap<String, byte[]> files = new TreeMap<>(); }
     private static final class Remote { boolean have; String id = "", sha = "", when = "", device = ""; }
 
     private File dir() { return new File(root, "ms/PSP/SAVEDATA/" + save); }
@@ -131,7 +136,8 @@ final class CloudSave {
                 for (File f : dir().listFiles())
                     if (f.isFile() && !f.getName().endsWith(".part")) s.files.put(f.getName(), Files.readAllBytes(f.toPath()));
             } catch (IOException | NullPointerException e) { continue; }
-            s.when = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date(new File(dir(), MAIN_FILE).lastModified()));
+            s.sig = before;
+            s.fileTime = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date(new File(dir(), MAIN_FILE).lastModified()));
             if (!signature().equals(before)) continue;
             byte[] main = s.files.get(MAIN_FILE);
             s.have = main != null && main.length > 0;
@@ -139,6 +145,12 @@ final class CloudSave {
             return s;
         }
         throw new Failed(FAILED, "the save on this phone could not be read");
+    }
+
+    /** When it was made. Asked only when it is needed: on the phone it loads the game. */
+    private String made(Local s) {
+        String t = keep.when(root.getAbsolutePath(), save);
+        return t != null && signature().equals(s.sig) ? t : s.fileTime;
     }
 
     private static final Pattern WHEN = Pattern.compile("(\\d{4})-(\\d\\d)-(\\d\\d) (\\d\\d):(\\d\\d):(\\d\\d)");
@@ -343,7 +355,7 @@ final class CloudSave {
 
     private void upload(Local s, Remote there) throws Exception {
         JSONObject meta = new JSONObject().put("appProperties",
-                new JSONObject().put("mhfu", tag).put("sha", s.sha).put("saved", s.when).put("device", "phone"));
+                new JSONObject().put("mhfu", tag).put("sha", s.sha).put("saved", made(s)).put("device", "phone"));
         if (!there.have) {
             Remote folder = find("folder");
             if (!folder.have) folder.id = call("POST", "/drive/v3/files?fields=id", "application/json; charset=UTF-8",
@@ -398,7 +410,6 @@ final class CloudSave {
         askNext = tell = false;
         String base = get("base");
         Local here = read();
-        if (here.have && here.sha.equals(base) && !get("saved").isEmpty()) here.when = get("saved");
         Remote there = find(tag);
         int act = !there.have ? (here.have ? HERE : NONE) : !here.have ? CLOUD : here.sha.equals(there.sha) ? NONE
                 : here.sha.equals(base) ? CLOUD : there.sha.equals(base) ? HERE : -1;
@@ -406,13 +417,13 @@ final class CloudSave {
         else choice = NONE;
         if (act == -1) {
             askedHere = here.sha; askedThere = there.sha;
-            hereWhen = show(here.when); cloudWhen = show(there.when); cloudDevice = there.device;
+            hereWhen = show(made(here)); cloudWhen = show(there.when); cloudDevice = there.device;
             text = "This phone and Google Drive both have new progress: choose which one to keep.";
             askNext = true;
             return ASK;
         }
         if (act == NONE) {
-            if (there.have && !here.sha.equals(base)) base(here.sha, there.when);
+            if (there.have && !here.sha.equals(base)) base(here.sha);
             text = there.have ? "Your save is the same here and in Google Drive." : "No save to send yet.";
             return OK;
         }
@@ -426,10 +437,10 @@ final class CloudSave {
             TreeMap<String, byte[]> files = download(there);
             if (!read().sha.equals(here.sha)) throw new Failed(FAILED, "the save on this phone changed meanwhile, so nothing was fetched");
             if (!commit()) { text = "Skipped."; return OK; }
-            String err = take(files, null);
+            String err = take(files, WHEN.matcher(there.when).matches() ? whenOf(there.when) : null, false);
             if (err != null) { text = err; return FAILED; }
             fetched = true;
-            base(there.sha, there.when);
+            base(there.sha);
             text = "Your save from " + show(there.when) + (there.device.isEmpty() ? "" : " (" + there.device + ")") + " was fetched from Google Drive.";
             return OK;
         }
@@ -444,7 +455,7 @@ final class CloudSave {
             } catch (Failed e) {
                 throw e.how == FAILED ? new Failed(FAILED, e.getMessage() + ", so nothing was sent") : e;
             }
-            if (files != null && take(files, whenOf(there.when)) != null)
+            if (files != null && take(files, whenOf(there.when), true) != null)
                 throw new Failed(FAILED, "the other save could not be kept as a backup, so nothing was sent. Is the storage full?");
         }
         Remote now = find(tag);
@@ -456,16 +467,16 @@ final class CloudSave {
         }
         upload(here, there);
         uploaded = true;
-        base(here.sha, here.when);
+        base(here.sha);
         text = "Sent to Google Drive at " + new SimpleDateFormat("HH:mm", Locale.US).format(new Date()) + "." + lost;
         tell = !lost.isEmpty();
         return OK;
     }
 
-    private void base(String sha, String saved) { store.put("saved", saved); store.put("base", sha); }
+    private void base(String sha) { store.put("base", sha); }
 
-    private String take(TreeMap<String, byte[]> files, int[] when) {
-        return keep.take(root.getAbsolutePath(), save, files.keySet().toArray(new String[0]), files.values().toArray(new byte[0][]), when);
+    private String take(TreeMap<String, byte[]> files, int[] when, boolean aside) {
+        return keep.take(root.getAbsolutePath(), save, files.keySet().toArray(new String[0]), files.values().toArray(new byte[0][]), when, aside);
     }
 
     // ---- signing in ---------------------------------------------------------------------------------
@@ -513,7 +524,7 @@ final class CloudSave {
                 }
                 if (stopSignIn) return FAILED;
                 access = null;
-                base("", "");
+                base("");
                 store.put("refresh", j.optString("refresh_token"));
                 text = "Signed in.";
                 return OK;
@@ -532,7 +543,7 @@ final class CloudSave {
     void signOut() {
         String token = get("refresh");
         store.put("refresh", "");
-        base("", "");
+        base("");
         access = null;
         text = "Signed out, on your other devices too. The save in Google Drive stays there.";
         try { if (!token.isEmpty()) form("/revoke", "token=" + esc(token)); } catch (Exception ignored) { }
