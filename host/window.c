@@ -563,14 +563,16 @@ static void saves_menu_fill(void) {
     char when[64], line[160];
     mhfu_save_backup now;
     while (DeleteMenu(g_saves_menu, 0, MF_BYPOSITION)) {}
+    g_nbackups = mhfu_saves_list(mhfu_utility_save_root(), g_backups, MHFU_SAVES_LIST);
+    /* In its first seconds the game has not asked for its save yet: then the last one kept says which. */
     const char *save = mhfu_utility_save_name();
+    if (!save[0] && g_nbackups) save = g_backups[0].save;
     if (mhfu_saves_current(mhfu_utility_save_root(), save, &now)) {
         mhfu_saves_when(&now, when, sizeof when);
         snprintf(line, sizeof line, "Your save now: %s", when);
     } else snprintf(line, sizeof line, "No save yet");
     AppendMenuA(g_saves_menu, MF_STRING | MF_GRAYED, 0, line);
     AppendMenuA(g_saves_menu, MF_SEPARATOR, 0, NULL);
-    g_nbackups = mhfu_saves_list(mhfu_utility_save_root(), g_backups, MHFU_SAVES_LIST);
     for (int i = 0; i < g_nbackups; i++) {
         const mhfu_save_backup *b = &g_backups[i];
         mhfu_saves_when(b, when, sizeof when);

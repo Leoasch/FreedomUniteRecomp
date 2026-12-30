@@ -31,7 +31,9 @@ JNIEXPORT jobjectArray FN(savesList)(JNIEnv *env, jclass cls) {
     const int n = mhfu_saves_list(mhfu_utility_save_root(), b, MHFU_SAVES_LIST);
     char when[64] = "";
     mhfu_save_backup now;
-    if (mhfu_saves_current(mhfu_utility_save_root(), mhfu_utility_save_name(), &now)) mhfu_saves_when(&now, when, sizeof when);
+    const char *save = mhfu_utility_save_name();
+    if (!save[0] && n) save = b[0].save;                    /* the game has not asked for its save yet */
+    if (mhfu_saves_current(mhfu_utility_save_root(), save, &now)) mhfu_saves_when(&now, when, sizeof when);
     jclass s = (*env)->FindClass(env, "java/lang/String");
     jobjectArray out = s ? (*env)->NewObjectArray(env, 1 + 3 * n, s, NULL) : NULL;
     if (!out) return NULL;
