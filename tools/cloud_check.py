@@ -264,6 +264,17 @@ def race(g, a, b):
         def __enter__(s): pass
         def __exit__(s, *x): pass
     g.lock = Free(); g.before = other; eq(b.run('sync'), 1, 'sent in between: asks'); eq((cloud_has(g), b.has(), len(seen)), (2, 3, 2), 'nothing overwritten')
+def same_moment(g, a, b):
+    """Both looked, saw nothing new, and send at once: the later one stays in Drive, and the other device keeps its save as a backup."""
+    a.play(1); a.run('signin', 'sync'); b.run('signin', 'sync'); a.play(2); b.play(3)
+    class Free:
+        def __enter__(s): pass
+        def __exit__(s, *x): pass
+    def other(h, m, p, q):
+        if p.startswith('/upload'): g.before = None; eq(a.run('sync'), 0, 'the other sends now'); eq(cloud_has(g), 2, 'it is there')
+    g.lock = Free(); g.before = other; eq(b.run('sync'), 0, 'and this one over it'); eq((g.before, cloud_has(g)), (None, 3), 'the later one stays')
+    eq(a.run('send'), 0, 'while the other plays'); eq((a.has(), cloud_has(g)), (2, 3), 'nothing'); eq(a.run('sync'), 0, 'its next start'); eq((a.has(), a.backups()[0]), (3, 2), 'fetched, and its own is a backup')
+    a.back(); eq(a.has(), 2, 'to go back to')
 def gone(g, a, b):
     a.play(1); a.run('signin', 'sync'); g.save()['trashed'] = True; eq(a.run('sync'), 0, 'deleted in Drive: sent again'); eq(cloud_has(g), 1, 'there')
     a.play(2); eq(a.run('send'), 0, 'and on'); eq(cloud_has(g), 2, 'there'); shutil.rmtree(a.live); eq(a.run('sync'), 0, 'no save here'); eq(a.has(), 2, 'fetched')
@@ -280,7 +291,7 @@ def killed(g, a, b):
     eq(whole, 12, 'whole each time'); eq(b.run('sync') in (0, 1), True, 'then on')
 
 
-CHECKS = [there_and_back, ask_here, ask_cloud, ask_moved, playing, damaged, damaged_kept, times, lines, slow, skipped, sign_ins, sign_outs, full, race, gone, killed]
+CHECKS = [there_and_back, ask_here, ask_cloud, ask_moved, playing, damaged, damaged_kept, times, lines, slow, skipped, sign_ins, sign_outs, full, race, same_moment, gone, killed]
 
 def one(job):
     f, x, y = job; g = Google(); t = time.time()

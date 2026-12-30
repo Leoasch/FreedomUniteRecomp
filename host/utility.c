@@ -59,6 +59,7 @@ enum { ST_NONE, ST_INIT, ST_RUNNING, ST_FINISHED, ST_SHUTDOWN };
 #define SD_ERR_RW_FILE_NOT_FOUND 0x80110329u
 #define SD_ERR_SAVE_ACCESS       0x80110385u
 #define SD_ERR_SAVE_PARAM        0x80110388u
+#define SD_ERR_DELETE_ACCESS     0x80110345u
 #define SD_ERR_DELETE_NO_DATA    0x80110347u
 #define SD_ERR_SIZES_NO_DATA     0x801103C7u
 #define SD_ERR_TYPE              0x80110300u
@@ -584,7 +585,13 @@ static uint32_t sd_delete(uint32_t p, int list_mode) {
     save_dir(p, name, c.dir, sizeof c.dir);
     if (!dir_exists(c.dir)) return SD_ERR_DELETE_NO_DATA;
     if (!mhfu_saves_begin()) return SD_ERR_DELETE_NO_DATA;
-    mhfu_saves_backup(g_ms_root, last_part(c.dir));
+    if (mhfu_saves_backup(g_ms_root, last_part(c.dir)) < 0) {
+        mhfu_saves_end();
+        printf("savedata: not deleted, no backup could be made\n");
+        mhfu_window_notify("SAVE DATA", "Not deleted", "The save could not be kept as a backup first, so it is still there. "
+                           "Is the disk full?", NULL);
+        return SD_ERR_DELETE_ACCESS;
+    }
     each_entry(c.dir, 0, del_one, &c);
 #ifdef _WIN32
     _rmdir(c.dir);
