@@ -167,6 +167,12 @@ def ask_moved(g, a, b):
 def playing(g, a, b):
     a.play(1); a.run('signin', 'sync'); b.run('signin', 'sync'); a.play(2); a.run('sync')
     eq(b.run('send'), 0, 'newer in Drive while playing'); eq((b.has(), b.backups()), (1, []), 'nothing is fetched')
+    if b.kind == 'pc' and os.name == 'nt':              # a game this launcher did not start (savekeep.h: playing.lock)
+        import msvcrt
+        with open(os.path.join(b.dir, 'root', 'playing.lock'), 'wb') as f:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1); eq(b.run('sync'), 0, 'another game runs'); eq((b.has(), b.backups()), (1, []), 'nothing is fetched')
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    eq(b.run('sync'), 0, 'nobody plays'); eq((b.has(), b.backups()), (2, [1]), 'fetched')
 def damaged(g, a, b):
     a.play(1); a.run('signin', 'sync'); b.play(1); b.run('signin', 'sync'); a.play(2); a.run('sync'); f = g.save(); good = f['content']
     f['content'] = good[:900000] + b'\1' + good[900001:]; eq(b.run('sync'), 4, 'a changed byte'); eq((b.has(), b.backups()), (1, []), 'nothing')

@@ -455,13 +455,6 @@ static Act decide(const Save &here, const Remote &there, const std::string &base
 static std::atomic<int> g_phase{0};
 static std::string g_asked_here, g_asked_there;         // what the last question was about
 
-// The game holds this while it runs, even without its launcher (game.cpp).
-static bool being_played() {
-    HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\mhfu-playing");
-    if (m) CloseHandle(m);
-    return m != NULL;
-}
-
 static std::vector<mhfu_save_file> views(const std::vector<File> &files) {
     std::vector<mhfu_save_file> v;
     for (auto &f : files) v.push_back({f.name.c_str(), f.data.data(), f.data.size()});
@@ -523,14 +516,18 @@ static Res run(bool may_fetch, Choice choice, std::string &text, int &tone) {
         return OK;
     }
     if (act == Act::Fetch) {
-        if (!may_fetch || being_played()) {
+        auto not_now = [&] {
             text = "Google Drive has a newer save. It is fetched the next time you start the game.";
             tone = 2;
             return OK;
-        }
+        };
+        if (!may_fetch || mhfu_saves_played(w.root.c_str())) return not_now();
         { std::lock_guard<std::mutex> l(g_lock); g_view.fetching = true; g_view.text = "Fetching your save from Google Drive..."; g_view.tone = 0; }
         std::vector<File> files;
         if ((r = download(w, there, files, why)) != OK) return fail(r);
+        // No game from here on, not even one this launcher did not start.
+        if (!mhfu_saves_own(w.root.c_str())) return not_now();
+        struct Disown { ~Disown() { mhfu_saves_disown(); } } disown;
         double age;
         const std::string sig = signature(save_dir(w), age, nullptr);
         Save again;

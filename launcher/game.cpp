@@ -254,10 +254,6 @@ bool game_start(const Config &c, std::string &err) {
                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (out == INVALID_HANDLE_VALUE) { err = "cannot write " + log; return false; }
 
-    // There as long as this game runs, which inherits it, whatever becomes of the launcher:
-    // no launcher fetches a cloud save meanwhile (cloud.cpp).
-    HANDLE playing = CreateMutexW(&sa, FALSE, L"Local\\mhfu-playing");
-
     STARTUPINFOW si{};
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES;
@@ -269,7 +265,6 @@ bool game_start(const Config &c, std::string &err) {
     const BOOL ok = CreateProcessW(NULL, cmd.data(), NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
                                    block.data(), dir.c_str(), &si, &pi);
     CloseHandle(out);
-    if (playing) CloseHandle(playing);
     if (!ok) { err = "could not start " + P(paths::host_exe()).filename().u8string() + " (error " + std::to_string(GetLastError()) + ")"; return false; }
     CloseHandle(pi.hThread);
     {

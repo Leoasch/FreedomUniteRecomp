@@ -6,14 +6,17 @@
 #include <string.h>
 #ifdef _WIN32
 #include <direct.h>
-#include <process.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #define make_dir(p) _mkdir(p)
 #define change_dir(p) _chdir(p)
+#define nap() Sleep(100)
 #else
 #include <sys/stat.h>
 #include <unistd.h>
 #define make_dir(p) mkdir((p), 0777)
 #define change_dir(p) chdir(p)
+#define nap() pause()
 #endif
 
 static int g_bad;
@@ -62,7 +65,14 @@ static int save(int i) {
 int main(int argc, char **argv) {
     mhfu_save_backup l[MHFU_SAVES_LIST], now;
     char err[300], when[64];
-    if (argc < 2 || change_dir(argv[1]) != 0) { printf("usage: mhfu_savecheck EMPTY_DIR [write]\n"); return 2; }
+    if (argc < 2 || change_dir(argv[1]) != 0) { printf("usage: mhfu_savecheck EMPTY_DIR [write|play|played]\n"); return 2; }
+    if (argc > 2 && !strcmp(argv[2], "play")) {                       /* a game, until it is killed */
+        mhfu_saves_play(".");
+        printf("playing\n");
+        fflush(stdout);
+        for (;;) nap();
+    }
+    if (argc > 2 && !strcmp(argv[2], "played")) return mhfu_saves_played(".") ? 1 : 0;
     if (argc > 2) for (int i = 0;; i++) if (!put(i)) return 1;       /* until it is killed */
     make_dir("ms"); make_dir("ms/PSP"); make_dir("ms/PSP/SAVEDATA");
 
@@ -83,6 +93,17 @@ int main(int argc, char **argv) {
     CHECK(mhfu_saves_current(".", SAVE, &now) && now.year > 2000, "when the save there is now was saved");
     mhfu_saves_when(&now, when, sizeof when);
     CHECK(strlen(when) > 12, when);
+
+    /* a game that runs: here this program itself */
+    CHECK(!mhfu_saves_played(".") && !exists("playing.lock"), "nobody plays, and asking leaves nothing behind");
+    CHECK(mhfu_saves_own(".") == 1 && mhfu_saves_played("."), "a launcher holds the saves");
+    mhfu_saves_disown();
+    CHECK(!mhfu_saves_played("."), "and lets go");
+    mhfu_saves_play(".");
+    CHECK(mhfu_saves_played(".") && mhfu_saves_own(".") == 0, "a game runs: no launcher may change a save");
+    CHECK(mhfu_saves_played(".") && !mhfu_saves_played("ms"), "in its own profile only");
+    CHECK(mhfu_saves_own("not/there") == 1, "a folder that cannot be written: nobody is taken to play");
+    mhfu_saves_disown();
 
     /* going back */
     n = mhfu_saves_list(".", l, MHFU_SAVES_LIST);

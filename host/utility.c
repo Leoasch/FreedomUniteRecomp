@@ -969,6 +969,9 @@ void mhfu_utility_register(const char *ms_dir) {
     char *ms = strrchr(g_ms_root, '/');
     if (ms) *ms = 0;
     else snprintf(g_ms_root, sizeof g_ms_root, ".");
+#ifndef __ANDROID__                          /* there the app is the only one */
+    mhfu_saves_play(g_ms_root);
+#endif
     memset(&g_save, 0, sizeof g_save);
     memset(&g_msg, 0, sizeof g_msg);
     memset(&g_osk, 0, sizeof g_osk);

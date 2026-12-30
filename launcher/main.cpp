@@ -534,6 +534,27 @@ static void profile_row(float width, float lw) {
     }
 }
 
+// The open profile is in play, in a game this launcher started or in any other: one that was
+// started before this launcher, or without one (host/savekeep.h).
+static bool profile_in_play(bool ask_now = false) {
+    static std::string root;
+    static uint64_t asked;
+    static bool played;
+    if (game_running()) return true;
+    const std::string now = paths::profile_root(g_cfg.profile);
+    if (ask_now || now != root || SDL_GetTicks() - asked >= 500) {
+        root = now;
+        asked = SDL_GetTicks();
+        played = mhfu_saves_played(root.c_str()) != 0;
+    }
+    return played;
+}
+#ifdef _WIN32
+#define SAVES_IN_PLAY "The game is running: use the Saves menu in its window."
+#else
+#define SAVES_IN_PLAY "The game is running: close it first."
+#endif
+
 // "Save backups": back to one of the saves the game put aside (host/savekeep.h). Only while
 // the game is not running: it has its save in memory and would write it over.
 static void backups_popup() {
@@ -568,15 +589,21 @@ static void backups_popup() {
     ImGui::Spacing();
     if (n) ImGui::TextColored(C_DIM, "The save you have now is kept as a backup too, so you can return to it.");
     if (!msg.empty()) ImGui::TextColored(failed ? C_BAD : C_OK, "%s", msg.c_str());
-    ImGui::BeginDisabled(sel < 0 || game_running());
+    const bool in_play = profile_in_play();
+    if (in_play) ImGui::TextColored(C_WARN, "%s", SAVES_IN_PLAY);
+    ImGui::BeginDisabled(sel < 0 || in_play);
     if (ImGui::Button("Go back to it")) {
         char err[300];
         mhfu_saves_when(&list[sel], when, sizeof when);
-        failed = mhfu_saves_restore(root.c_str(), &list[sel], 0, err, sizeof err) != 0;
-        if (!failed) cloud::sync(false);            // it is the newest one now: to the cloud save too
-        msg = failed ? std::string(err) : std::string("Done: your save is the one from ") + when + ".";
-        reload();
-        g_recheck = true;
+        if (!mhfu_saves_own(root.c_str())) profile_in_play(true);       // a game started just now: said above from here on
+        else {
+            failed = mhfu_saves_restore(root.c_str(), &list[sel], 0, err, sizeof err) != 0;
+            mhfu_saves_disown();
+            if (!failed) cloud::sync(false);        // it is the newest one now: to the cloud save too
+            msg = failed ? std::string(err) : std::string("Done: your save is the one from ") + when + ".";
+            reload();
+            g_recheck = true;
+        }
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -756,11 +783,11 @@ static void page_play(float w, float h) {
     ImGui::Spacing();
     if (ImGui::Button("Check again")) g_recheck = true;
     ImGui::SameLine();
-    ImGui::BeginDisabled(game_running());
+    ImGui::BeginDisabled(profile_in_play());
     if (ImGui::Button("Save backups")) ImGui::OpenPopup("Save backups");
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip(game_running() ? "While playing: the game window's Saves menu." : "Go back to one of your last %d saves.", MHFU_SAVES_KEPT);
+        ImGui::SetTooltip(profile_in_play() ? SAVES_IN_PLAY : "Go back to one of your last %d saves.", MHFU_SAVES_KEPT);
     backups_popup();
     if (cloud::available()) {
         ImGui::SameLine();

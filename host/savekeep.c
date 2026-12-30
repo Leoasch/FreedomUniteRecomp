@@ -5,6 +5,7 @@
 #include "savekeep.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -68,6 +70,25 @@ static int kind_of(const char *p) {                  /* 0 nothing, 1 a file, 2 a
     const DWORD a = GetFileAttributesW(wide(p, w));
     return a == INVALID_FILE_ATTRIBUTES ? 0 : a & FILE_ATTRIBUTE_DIRECTORY ? 2 : 1;
 }
+static void nap(int ms) { Sleep((DWORD)ms); }
+
+/* An open file with a lock on it; NO_HOLD: none. *busy: somebody else's lock is in the way. */
+typedef HANDLE hold;
+#define NO_HOLD INVALID_HANDLE_VALUE
+static hold hold_file(const char *path, int alone, int make, int *busy) {
+    WCHAR w[PATH_CAP];
+    OVERLAPPED at = { 0 };
+    *busy = 0;
+    HANDLE h = CreateFileW(wide(path, w), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, make ? OPEN_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NO_HOLD;
+    if (LockFileEx(h, LOCKFILE_FAIL_IMMEDIATELY | (alone ? LOCKFILE_EXCLUSIVE_LOCK : 0), 0, 1, 0, &at)) return h;
+    *busy = GetLastError() == ERROR_LOCK_VIOLATION || GetLastError() == ERROR_IO_PENDING;
+    CloseHandle(h);
+    return NO_HOLD;
+}
+static void let_go(hold h) { CloseHandle(h); }
+
 static int file_time(const char *p, struct tm *out) {
     WCHAR w[PATH_CAP];
     struct _stat64 st;
@@ -103,6 +124,21 @@ static int kind_of(const char *p) {
     struct stat st;
     return stat(p, &st) != 0 ? 0 : S_ISDIR(st.st_mode) ? 2 : 1;
 }
+static void nap(int ms) { const struct timespec t = { ms / 1000, ms % 1000 * 1000000L }; nanosleep(&t, NULL); }
+
+typedef int hold;
+#define NO_HOLD (-1)
+static hold hold_file(const char *path, int alone, int make, int *busy) {
+    *busy = 0;
+    const int h = open(path, O_RDWR | O_CLOEXEC | (make ? O_CREAT : 0), 0666);
+    if (h < 0) return NO_HOLD;
+    if (flock(h, (alone ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0) return h;
+    *busy = errno == EWOULDBLOCK;
+    close(h);
+    return NO_HOLD;
+}
+static void let_go(hold h) { close(h); }
+
 static int file_time(const char *p, struct tm *out) {
     struct stat st;
     return stat(p, &st) == 0 && localtime_r(&st.st_mtime, out) != NULL;
@@ -142,6 +178,54 @@ static int entries(const char *dir, int want, char (*out)[NAME_CAP], int max) {
     closedir(d);
 #endif
     return n;
+}
+
+/* ---- a profile in play ---- */
+
+/* The lock, tried for up to `wait` ms while another is in the way. */
+static hold hold_play(const char *root, int alone, int make, int wait, int *busy) {
+    char p[PATH_CAP];
+    if (snprintf(p, sizeof p, "%s/playing.lock", root) >= (int)sizeof p) { *busy = 0; return NO_HOLD; }
+    for (;; wait -= 25) {
+        const hold h = hold_file(p, alone, make, busy);
+        if (h != NO_HOLD || !*busy || wait <= 0) return h;
+        nap(25);
+    }
+}
+
+void mhfu_saves_play(const char *root) {
+    static hold mine = NO_HOLD;                     /* until the process ends */
+    int busy;
+    /* Shared, so that a second game on this profile still starts. A launcher holds it only
+     * while it copies a save: after that wait the game starts whatever it says. */
+    if (mine == NO_HOLD) mine = hold_play(root, 0, 1, 5000, &busy);
+}
+
+int mhfu_saves_played(const char *root) {
+    int busy;
+    const hold h = hold_play(root, 1, 0, 0, &busy);
+    if (h != NO_HOLD) let_go(h);
+    return busy;
+}
+
+static hold g_own = NO_HOLD;                        /* the launcher's (lock()) */
+
+int mhfu_saves_own(const char *root) {
+    int busy;
+    const hold h = hold_play(root, 1, 1, 1000, &busy);    /* a moment: it may only be another launcher asking */
+    if (busy) return 0;
+    lock();
+    if (g_own != NO_HOLD) let_go(g_own);
+    g_own = h;
+    unlock();
+    return 1;
+}
+
+void mhfu_saves_disown(void) {
+    lock();
+    if (g_own != NO_HOLD) let_go(g_own);
+    g_own = NO_HOLD;
+    unlock();
 }
 
 /* ---- files ---- */

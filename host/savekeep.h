@@ -32,6 +32,17 @@ void mhfu_saves_paths_utf8(void);
 int  mhfu_saves_begin(void);
 void mhfu_saves_end(void);
 
+/* A profile in play. The game says so once, as it starts, and it holds until its process
+ * ends, however that happens (a lock on root/playing.lock). The launcher, whichever one it
+ * is, asks before it changes a save: the game has its own in memory and would write that over.
+ * Where no such file can be made, nobody is taken to play. */
+void mhfu_saves_play(const char *root);
+int  mhfu_saves_played(const char *root);
+/* Held around such a change: 1, no game reads or writes a save meanwhile (one that starts
+ * waits a moment); 0: a game is running, change nothing. */
+int  mhfu_saves_own(const char *root);
+void mhfu_saves_disown(void);
+
 /* The file, through a ".part" beside it that takes its place once it is on the disk.
  * -1: the file is as it was. */
 int  mhfu_file_put(const char *path, const void *data, size_t n);
