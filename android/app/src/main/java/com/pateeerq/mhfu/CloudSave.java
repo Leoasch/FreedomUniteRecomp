@@ -5,6 +5,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -13,8 +14,10 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.Locale;
 import java.util.Map;
@@ -54,6 +57,7 @@ final class CloudSave {
     /** How the last one went, for the player. */
     volatile String text = "";
     volatile boolean fetching, askNext;                     // askNext: there is something to fetch or to ask at the next start
+    volatile boolean tell;                                  // it worked, but `text` should be read before playing
     String hereWhen = "", cloudWhen = "", cloudDevice = "";  // with ASK
     private String askedHere, askedThere, access;
     private long accessUntil;
@@ -200,9 +204,14 @@ final class CloudSave {
 
     // ---- Google --------------------------------------------------------------------------------
 
-    private static final class Failed extends Exception {
+    private static class Failed extends Exception {
         final int how;
         Failed(int how, String why) { super(why); this.how = how; }
+    }
+    /** The file arrived and is not a save (damaged, or something else). */
+    private static final class NoSave extends Failed {
+        final byte[] file;
+        NoSave(byte[] file, String why) { super(FAILED, why); this.file = file; }
     }
     private static final class Answer {
         int status; byte[] body;
@@ -307,10 +316,29 @@ final class CloudSave {
         byte[] z = call("GET", "/drive/v3/files/" + esc(r.id) + "?alt=media", null, null).body;
         TreeMap<String, byte[]> files = z.length > MOST ? null : unzip(z);
         if (files == null || !fingerprint(files).equals(r.sha))
-            throw new Failed(FAILED, "the save in Google Drive arrived damaged, so nothing was changed");
+            throw new NoSave(z, "the save in Google Drive arrived damaged, so nothing was changed");
         byte[] main = files.get(MAIN_FILE);
-        if (main == null || main.length == 0) throw new Failed(FAILED, "the file in Google Drive is not a save, so nothing was changed");
+        if (main == null || main.length == 0) throw new NoSave(z, "the file in Google Drive is not a save, so nothing was changed");
         return files;
+    }
+
+    /** What was in Drive and is no save, kept whole beside the backups, under the name cloud.cpp gives it; that name. */
+    private String keepNoSave(Remote r, byte[] file) throws Failed {
+        File dir = new File(root, "save-backups"), part = null;
+        try {
+            StringBuilder hash = new StringBuilder();
+            for (byte b : MessageDigest.getInstance("SHA-256").digest(file)) hash.append(String.format("%02x", b & 255));
+            String when = WHEN.matcher(r.when).matches() ? r.when.replaceAll("[-:]", "").replace(' ', '-') + "-" : "";
+            String name = "google-drive-" + when + hash.substring(0, 8) + ".zip";
+            dir.mkdirs();
+            part = new File(dir, name + ".part");
+            try (FileOutputStream o = new FileOutputStream(part)) { o.write(file); o.getFD().sync(); }
+            File to = new File(dir, name);
+            Files.move(part.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            if (Arrays.equals(Files.readAllBytes(to.toPath()), file)) return name;
+        } catch (Exception ignored) { }
+        if (part != null) part.delete();
+        throw new Failed(FAILED, "the save in Google Drive is damaged and its file could not be kept, so nothing was sent. Is the storage full?");
     }
 
     private void upload(Local s, Remote there) throws Exception {
@@ -367,7 +395,7 @@ final class CloudSave {
     private static final Object running = new Object();
 
     private int run(boolean mayFetch, int choice) throws Exception {
-        askNext = false;
+        askNext = tell = false;
         String base = get("base");
         Local here = read();
         if (here.have && here.sha.equals(base) && !get("saved").isEmpty()) here.when = get("saved");
@@ -405,9 +433,17 @@ final class CloudSave {
             text = "Your save from " + show(there.when) + (there.device.isEmpty() ? "" : " (" + there.device + ")") + " was fetched from Google Drive.";
             return OK;
         }
-        if (choice == HERE) {                                   // the other one is not lost either
+        String lost = "";
+        if (choice == HERE) {                                   // the other one is not lost either: a backup, or at least its file
             TreeMap<String, byte[]> files = null;
-            try { files = download(there); } catch (Failed e) { if (e.how != FAILED) throw e; }
+            try {
+                files = download(there);
+            } catch (NoSave e) {
+                lost = e.file.length == 0 ? " The file that was there before was empty."
+                        : " The save that was there before was damaged, so it is not under Save backups. Its file is kept: save-backups/" + keepNoSave(there, e.file);
+            } catch (Failed e) {
+                throw e.how == FAILED ? new Failed(FAILED, e.getMessage() + ", so nothing was sent") : e;
+            }
             if (files != null && take(files, whenOf(there.when)) != null)
                 throw new Failed(FAILED, "the other save could not be kept as a backup, so nothing was sent. Is the storage full?");
         }
@@ -421,7 +457,8 @@ final class CloudSave {
         upload(here, there);
         uploaded = true;
         base(here.sha, here.when);
-        text = "Sent to Google Drive at " + new SimpleDateFormat("HH:mm", Locale.US).format(new Date()) + ".";
+        text = "Sent to Google Drive at " + new SimpleDateFormat("HH:mm", Locale.US).format(new Date()) + "." + lost;
+        tell = !lost.isEmpty();
         return OK;
     }
 

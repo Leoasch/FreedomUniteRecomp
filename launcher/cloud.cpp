@@ -23,6 +23,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -391,17 +392,37 @@ static Res find(const std::string &kind, Remote &r, std::string &why) {
     return OK;
 }
 
-static Res download(const What &w, const Remote &r, std::vector<File> &files, std::string &why) {
+// no_save: the file itself, when it arrived and is not a save (damaged, or something else).
+static Res download(const What &w, const Remote &r, std::vector<File> &files, std::string &why, std::optional<std::string> *no_save = nullptr) {
     std::string body;
     const Res x = drive("GET", "/drive/v3/files/" + escape(r.id) + "?alt=media", "", "", body, why);
     if (x != OK) return x;
-    if (body.size() > MOST || !unzip(body, w.save, files) || fingerprint(files) != r.sha) {
+    if (body.size() > MOST || !unzip(body, w.save, files) || fingerprint(files) != r.sha)
         why = "the save in Google Drive arrived damaged, so nothing was changed";
-        return FAILED;
+    else {
+        for (auto &f : files) if (f.name == MAIN_FILE && !f.data.empty()) return OK;
+        why = "the file in Google Drive is not a save, so nothing was changed";
     }
-    for (auto &f : files) if (f.name == MAIN_FILE && !f.data.empty()) return OK;
-    why = "the file in Google Drive is not a save, so nothing was changed";
+    files.clear();
+    if (no_save) *no_save = std::move(body);
     return FAILED;
+}
+
+// What was in Drive and is no save, kept whole beside the backups: "google-drive-20261228-174005-1a2b3c4d.zip".
+// The same file again gets the same name. Empty: it could not be written.
+static std::string keep_no_save(const What &w, const Remote &r, const std::string &body) {
+    Sha s;
+    s.add(body.data(), body.size());
+    std::string name = "google-drive-";
+    mhfu_save_backup b;
+    if (when_of(r.when, b)) for (char c : r.when) if (c != ':') name += c == ' ' ? "-" : c == '-' ? "" : std::string(1, c);
+    name += (name.back() == '-' ? "" : "-") + s.hex().substr(0, 8) + ".zip";
+    const fs::path dir = P(w.root) / "save-backups";
+    std::error_code e;
+    fs::create_directories(dir, e);
+    std::string back;
+    const std::string path = (dir / name).generic_u8string();
+    return mhfu_file_put(path.c_str(), body.data(), body.size()) == 0 && read_file(P(path), back) && back == body ? name : "";
 }
 
 static Res upload(const What &w, const Save &s, const std::string &device, const Remote &there, std::string &why) {
@@ -471,7 +492,7 @@ static Res run(bool may_fetch, Choice choice, std::string &text, int &tone) {
         w = g_what;
         base = g_link.base;
         base_saved = g_link.saved;
-        g_view.ask = g_view.stop = g_view.fetching = false;
+        g_view.ask = g_view.stop = g_view.tell = g_view.fetching = false;
     }
     auto fail = [&](Res r) {
         tone = r == FAILED ? 3 : 2;
@@ -550,10 +571,25 @@ static Res run(bool may_fetch, Choice choice, std::string &text, int &tone) {
         tone = 1;
         return OK;
     }
-    // Send. The cloud's own one is not lost either when the player preferred this one.
+    // Send. The cloud's own one is not lost either when the player preferred this one: it
+    // becomes a backup, or, when it is no save, its file is kept. Else nothing is sent.
+    std::string lost;
     if (choice == Choice::Here) {
         std::vector<File> files;
-        if ((r = download(w, there, files, why)) == OFFLINE || r == SIGNED_OUT) return fail(r);
+        std::optional<std::string> no_save;
+        r = download(w, there, files, why, &no_save);
+        if (no_save) {
+            std::string name;
+            if (!no_save->empty() && (name = keep_no_save(w, there, *no_save)).empty()) {
+                why = "the save in Google Drive is damaged and its file could not be kept, so nothing was sent. Is the disk full?";
+                return fail(FAILED);
+            }
+            lost = name.empty() ? " The file that was there before was empty."
+                                : " The save that was there before was damaged, so it is not under Save backups. Its file is kept: save-backups/" + name;
+        } else if (r != OK) {
+            if (r == FAILED) why += ", so nothing was sent";
+            return fail(r);
+        }
         mhfu_save_backup b;
         if (!when_of(there.when, b)) when_of("2000-01-01 00:00:00", b);
         auto v = views(files);
@@ -576,8 +612,9 @@ static Res run(bool may_fetch, Choice choice, std::string &text, int &tone) {
     char at[16];
     GetLocalTime(&t);
     snprintf(at, sizeof at, "%02d:%02d", t.wHour, t.wMinute);
-    text = std::string("Sent to Google Drive at ") + at + ".";
-    tone = 1;
+    text = std::string("Sent to Google Drive at ") + at + "." + lost;
+    tone = lost.empty() ? 1 : 2;
+    if (!lost.empty()) { std::lock_guard<std::mutex> l(g_lock); g_view.tell = true; }
     return OK;
 }
 
@@ -628,7 +665,7 @@ void sync(bool may_fetch, Choice choice) {
     if (!available() || !begin()) return;
     {
         std::lock_guard<std::mutex> l(g_lock);
-        g_view.ask = g_view.stop = false;
+        g_view.ask = g_view.stop = g_view.tell = false;
         g_view.text = "Checking your cloud save...";
         g_view.tone = 0;
     }
@@ -661,7 +698,7 @@ void select(const What &what) {
     std::lock_guard<std::mutex> l(g_lock);
     if (what.tag == g_what.tag && what.profile == g_what.profile && what.root == g_what.root) return;
     g_what = what;
-    g_view.ask = g_view.stop = false;
+    g_view.ask = g_view.stop = g_view.tell = false;
     if (!g_signing) g_view.text.clear();
     g_sent_sig.clear();
     g_last = OK;

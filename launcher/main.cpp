@@ -753,6 +753,10 @@ static void cloud_before_playing() {
         if (ImGui::Button("Play with the save on this PC")) go = true;
         ImGui::SameLine();
         if (ImGui::Button("Back")) ImGui::CloseCurrentPopup();
+    } else if (v.tell) {
+        cloud_text(v);
+        ImGui::Spacing();
+        if (ImGui::Button("Play")) go = true;
     } else {
         go = true;
         g_status = v.tone >= 2 ? v.text : "";

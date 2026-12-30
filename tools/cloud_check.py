@@ -179,6 +179,21 @@ def damaged(g, a, b):
     f['content'] = good[:1000000]; eq(b.run('sync'), 4, 'half a zip'); eq(b.has(), 1, 'nothing')
     f['content'] = good.replace(b'ULUS10391/PARAM.SFO', b'ULUS10391/../../SFO'); eq(b.run('sync'), 4, 'a path in it'); eq(b.has(), 1, 'nothing')
     f['content'] = b''; eq(b.run('sync'), 4, 'empty'); f['content'] = good; eq(b.run('sync'), 0, 'whole again'); eq(b.has(), 2, 'fetched')
+def damaged_kept(g, a, b):
+    """This one is preferred, and the one in Drive turns out to be no save: its file is kept as it is, or nothing is sent."""
+    root = os.path.join(b.dir, 'root', 'save-backups')
+    def zips(): return [open(os.path.join(root, n), 'rb').read() for n in (os.listdir(root) if os.path.isdir(root) else []) if n.endswith('.zip')]
+    a.play(1); a.run('signin', 'sync'); b.play(5); eq(b.run('signin', 'sync'), 1, 'two saves: asks'); f = g.save(); good = f['content']; sha = f['appProperties']['sha']
+    bad = good[:900000] + b'\xff' + good[900001:]; f['content'] = bad
+    def refused(h, m, p, q): return q.get('alt') and (g.reply(h, 404, dict(error=dict(errors=[dict(reason='notFound')]))) or True)
+    g.before = refused; eq(b.run('sync', 'here'), 4, 'not to be had'); eq((f['content'] == bad, zips()), (True, []), 'nothing sent'); assert 'nothing was sent' in b.out, b.out
+    g.before = None; open(root, 'w').close(); eq(b.run('sync', 'here'), 4, 'no room for it'); eq(f['content'] == bad, True, 'nothing sent'); assert 'nothing was sent' in b.out, b.out; os.remove(root)
+    g.before = lambda h, m, p, q: p.startswith('/upload') and (g.reply(h, 503, {}) or True); eq(b.run('sync', 'here'), 2, 'kept, then no connection'); eq(zips() == [bad], True, 'kept as it is')
+    g.before = None; eq(b.run('sync', 'here'), 0, 'again'); eq(zips() == [bad], True, 'once'); eq((cloud_has(g), b.has(), b.backups()), (5, 5, []), 'sent, and it is no backup to go back to')
+    assert 'damaged' in b.out and '.zip' in b.out, b.out
+    eq(b.run('sync'), 0, 'then all is well'); assert 'damaged' not in b.out, b.out
+    b.play(6); f['content'], f['appProperties']['sha'] = good[:1000000], sha; eq(b.run('sync', 'here'), 0, 'half a zip'); eq((cloud_has(g), sorted(map(len, zips()))), (6, sorted([len(bad), 1000000])), 'kept too')
+    b.play(7); f['content'], f['appProperties']['sha'] = b'', sha; eq(b.run('sync', 'here'), 0, 'an empty file'); eq((cloud_has(g), len(zips())), (7, 2), 'nothing there to keep'); assert 'empty' in b.out, b.out
 def lines(g, a, b):
     a.play(1); a.run('signin', 'sync'); b.play(1); b.run('signin', 'sync'); a.play(2); a.run('sync')
     def cut(h, m, p, q):
@@ -237,7 +252,7 @@ def killed(g, a, b):
     eq(whole, 12, 'whole each time'); eq(b.run('sync') in (0, 1), True, 'then on')
 
 
-CHECKS = [there_and_back, ask_here, ask_cloud, ask_moved, playing, damaged, lines, slow, skipped, sign_ins, full, race, gone, killed]
+CHECKS = [there_and_back, ask_here, ask_cloud, ask_moved, playing, damaged, damaged_kept, lines, slow, skipped, sign_ins, full, race, gone, killed]
 
 def one(job):
     f, x, y = job; g = Google(); t = time.time()

@@ -106,7 +106,7 @@ final class CloudDialogs {
                 if (gone(a)) return;
                 wait.dismiss();
                 if (r == CloudSave.ASK) { ask(a, next); return; }
-                if (r == CloudSave.SIGNED_OUT || r == CloudSave.FAILED) {
+                if (r == CloudSave.SIGNED_OUT || r == CloudSave.FAILED || c.tell) {
                     dialog(a).setMessage(c.text).setCancelable(false)
                             .setPositiveButton("Play", (d, w) -> next.run()).show();
                     return;

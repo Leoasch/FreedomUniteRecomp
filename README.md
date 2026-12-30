@@ -217,7 +217,8 @@ Play on the PC and go on on the phone: the game can keep your save in your own G
 - **While you play**, each save is sent a few seconds after you make it. On the PC, closing the launcher during play only
   hides it until the last save is sent. Wait for "Sent to Google Drive" before you change devices.
 - **When the game starts**, a newer save is fetched first. Without an internet connection the game starts with the save it has.
-- **When both devices have new progress**, you are asked which save to keep. The other one becomes a backup.
+- **When both devices have new progress**, you are asked which save to keep. The other one becomes a backup. If the one in
+  Drive turns out to be damaged, its file is kept as it is in `save-backups` instead.
 
 On the PC the cloud save belongs to one profile, the one that was open when you signed in. The game can only see the
 files it made in your Drive: `save FUC.zip` (or `EU`, `US`, `JP`) in the folder `Freedom Unite saves`. **Sign out** ends

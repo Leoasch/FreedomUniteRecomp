@@ -37,6 +37,7 @@ struct View {
     bool ask = false;               // both have something new
     std::string here_when, cloud_when, cloud_device;
     bool stop = false;              // the last try to fetch failed here (disk full...): tell before playing
+    bool tell = false;              // it worked, but `text` should be read before playing
 };
 
 bool available();
