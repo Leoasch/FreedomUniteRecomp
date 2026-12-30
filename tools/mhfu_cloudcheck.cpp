@@ -33,7 +33,12 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc; i++) {
         const std::string c = argv[i];
         if (c == "signin") r = cloud::sign_in_now(show);
-        else if (c == "out") { cloud::sign_out(); r = 0; }
+        else if (c == "out") {
+            cloud::sign_out();
+            printf("at once: signed_in %d | %s\n", cloud::view().signed_in, cloud::view().text.c_str());
+            while (cloud::view().busy) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            r = 0;
+        }
         else if (c == "back") {
             mhfu_save_backup b[MHFU_SAVES_LIST];
             char err[300] = "no backup";

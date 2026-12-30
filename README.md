@@ -222,7 +222,8 @@ Play on the PC and go on on the phone: the game can keep your save in your own G
 
 On the PC the cloud save belongs to one profile, the one that was open when you signed in. The game can only see the
 files it made in your Drive: `save FUC.zip` (or `EU`, `US`, `JP`) in the folder `Freedom Unite saves`. **Sign out** ends
-that access, for all your devices at once, and leaves the save there. What is stored where: [PRIVACY.md](PRIVACY.md).
+that access, for all your devices at once, and leaves the save there. If Google cannot be reached, only this device is
+signed out: the game says so and shows Google's page, where you can end the rest. What is stored where: [PRIVACY.md](PRIVACY.md).
 
 ### 60 FPS mode (beta)
 

@@ -38,7 +38,12 @@ struct View {
     std::string here_when, cloud_when, cloud_device;
     bool stop = false;              // the last try to fetch failed here (disk full...): tell before playing
     bool tell = false;              // it worked, but `text` should be read before playing
+    bool leaving = false;           // signed out here; Google is being told
+    bool others = false;            // ... and could not be: the other devices may still be signed in (ACCESS_PAGE)
 };
+
+// Where the player can end the access on Google's side.
+static const char *const ACCESS_PAGE = "https://myaccount.google.com/connections";
 
 bool available();
 void init(const std::string &dir);              // where the sign-in and the base are kept (work/launcher)
@@ -47,7 +52,7 @@ View view();
 
 void sign_in();                                 // for the selected profile; then the first sync
 void sign_in_cancel();
-void sign_out();
+void sign_out();                                // here at once; the view then says whether Google did it for the others
 void link_here();                               // the cloud save is this profile's from now on
 
 void sync(bool may_fetch, Choice choice = Choice::None);

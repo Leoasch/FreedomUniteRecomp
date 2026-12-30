@@ -60,7 +60,9 @@ class Google:
             if self.before and self.before(h, method, u.path, q): return
             if u.path in ('/device/code', '/token', '/revoke'):
                 f = dict(urllib.parse.parse_qsl(body.decode()))
-                if u.path == '/revoke': self.refresh.discard(f['token']); return self.reply(h, 200, {})
+                if u.path == '/revoke':
+                    if f['token'] not in self.refresh: return self.reply(h, 400, dict(error='invalid_token'))
+                    self.refresh.clear(); self.access.clear(); return self.reply(h, 200, {})
                 assert f['client_id'] == 'test-id'
                 if u.path == '/device/code':
                     assert f['scope'] == self.scope or self.scope == ''
@@ -233,6 +235,17 @@ def sign_ins(g, a, b):
     p = a.start('sync'); p.wait(60); g.refresh.clear(); g.access.clear(); a.play(3); eq(a.run('sync'), 3, 'cancelled at Google'); eq((a.has(), cloud_has(g)), (3, 2), 'nothing')
     eq(a.run('sync'), 3, 'and stays out'); eq(a.run('signin', 'sync'), 1, 'signed in again: asks'); eq(a.run('sync', 'here'), 0, 'keep'); eq(a.run('out'), 0, 'out'); time.sleep(.3)
     eq(a.run('sync'), 3, 'signed out')
+def sign_outs(g, a, b):
+    """This device is out at once; that the others are too is only said when Google says so."""
+    def out(what, told):
+        t = time.time(); eq(a.run('out'), 0, what); eq('signed_in 0 ask' in a.out, True, what); assert time.time() - t < 25, what
+        eq(('your other devices too' in a.out.splitlines()[-1], 'may still be signed in' in a.out), (told, not told), what + ': ' + a.out)
+    a.play(1); a.run('signin', 'sync'); b.run('signin', 'sync'); eq(len(g.refresh), 2, 'both are in'); out('confirmed', True); eq((len(g.refresh), b.run('sync')), (0, 3), 'the other is out too')
+    a.run('signin'); g.refresh.clear(); out('cancelled at Google before', True)
+    for status in 503, 403, 400:
+        a.run('signin'); g.before = lambda h, m, p, q: p == '/revoke' and (g.reply(h, status, b'<html>') or True); out('Google answers %d' % status, False); g.before = None; eq(len(g.refresh) > 0, True, 'still there')
+    a.run('signin'); g.before = lambda h, m, p, q: p == '/revoke' and (g.reply(h, 200, {}, cut=1) or True); out('cut off', False); g.before = None
+    eq(a.run('sync'), 3, 'and stays out'); eq(a.run('signin', 'sync'), 0, 'and in again'); eq((a.has(), cloud_has(g)), (1, 1), 'all there'); g.close(); out('no connection', False); eq(a.run('sync'), 3, 'out')
 def full(g, a, b):
     a.play(1); a.run('signin', 'sync'); b.play(1); b.run('signin', 'sync'); a.play(2); a.run('sync')
     p = os.path.join(b.live, 'PARAM.SFO.part'); os.mkdir(p); eq(b.run('sync'), 4, 'it cannot be written'); os.rmdir(p); eq(b.has(), 1, 'nothing')
@@ -267,7 +280,7 @@ def killed(g, a, b):
     eq(whole, 12, 'whole each time'); eq(b.run('sync') in (0, 1), True, 'then on')
 
 
-CHECKS = [there_and_back, ask_here, ask_cloud, ask_moved, playing, damaged, damaged_kept, times, lines, slow, skipped, sign_ins, full, race, gone, killed]
+CHECKS = [there_and_back, ask_here, ask_cloud, ask_moved, playing, damaged, damaged_kept, times, lines, slow, skipped, sign_ins, sign_outs, full, race, gone, killed]
 
 def one(job):
     f, x, y = job; g = Google(); t = time.time()

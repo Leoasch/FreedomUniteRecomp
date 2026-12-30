@@ -617,6 +617,8 @@ static Res run(bool may_fetch, Choice choice, std::string &text, int &tone) {
 
 static bool g_worker;                   // a thread is at it (g_lock)
 static bool g_signing;
+static bool g_leaving;                  // Google is being told of a sign-out (g_lock); nothing else starts meanwhile
+static int g_outs;                      // sign-outs so far: what began before one has nothing to say after it (g_lock)
 static std::atomic<bool> g_sign_stop{false};
 static Res g_last = OK;                 // how the last sync ended
 static std::string g_sent_sig;          // the files as they were when it began
@@ -633,10 +635,12 @@ static Res one(bool may_fetch, Choice choice) {
     double age;
     const std::string sig = sig_now(age);
     std::string text;
-    int tone = 0;
+    int tone = 0, outs;
+    { std::lock_guard<std::mutex> l(g_lock); outs = g_outs; }
     const Res r = run(may_fetch, choice, text, tone);
     const std::string after = sig_now(age);
     std::lock_guard<std::mutex> l(g_lock);
+    if (outs != g_outs) return r;
     g_view.fetching = false;
     if (g_phase == 1 && r != OK) { text = "Skipped: this game uses the save on this PC."; tone = 2; g_view.ask = false; }
     if (!text.empty()) { g_view.text = text; g_view.tone = tone; }
@@ -649,7 +653,7 @@ static Res one(bool may_fetch, Choice choice) {
 
 static bool begin() {
     std::lock_guard<std::mutex> l(g_lock);
-    if (g_worker) return false;
+    if (g_worker || g_leaving) return false;
     g_worker = true;
     g_phase = 0;
     return true;
@@ -685,7 +689,8 @@ View view() {
     v.signed_in = !g_refresh.empty();
     v.linked = linked_locked();
     v.link_profile = g_link.profile;
-    v.busy = g_worker;
+    v.busy = g_worker || g_leaving;
+    v.leaving = g_leaving;
     return v;
 }
 
@@ -693,7 +698,7 @@ void select(const What &what) {
     std::lock_guard<std::mutex> l(g_lock);
     if (what.tag == g_what.tag && what.profile == g_what.profile && what.root == g_what.root) return;
     g_what = what;
-    g_view.ask = g_view.stop = g_view.tell = false;
+    g_view.ask = g_view.stop = g_view.tell = g_view.others = false;
     if (!g_signing) g_view.text.clear();
     g_sent_sig.clear();
     g_last = OK;
@@ -776,8 +781,9 @@ void sign_in() {
     if (!available()) return;
     {
         std::lock_guard<std::mutex> l(g_lock);
-        if (g_signing || g_worker || !g_refresh.empty()) return;
+        if (g_signing || g_worker || g_leaving || !g_refresh.empty()) return;
         g_signing = true;
+        g_view.others = false;
         g_view.text = "Asking Google for a code...";
         g_view.tone = 0;
     }
@@ -794,18 +800,34 @@ void sign_out() {
     std::string token;
     {
         std::lock_guard<std::mutex> l(g_lock);
+        if (g_leaving || g_refresh.empty()) return;
         token = g_refresh;
+        g_leaving = true;
+        g_outs++;
         g_refresh.clear();
         g_access.clear();
         key_write("");
         g_link.base.clear();
         link_write();
         g_view = View();
-        g_view.text = "Signed out, on your other devices too. The save in Google Drive stays there.";
+        g_view.text = "Signed out on this PC. Telling Google...";
     }
-    if (!token.empty()) std::thread([token] {
+    std::thread([token] {
         std::string body, err;
-        http_send("POST", auth_url("/revoke"), FORM, "token=" + escape(token), body, err);
+        const int st = http_send("POST", auth_url("/revoke"), FORM, "token=" + escape(token), body, err);
+        const bool done = st == 200 || (st == 400 && str(parse(body), "error") == "invalid_token");     // or it was cancelled before
+        for (;; Sleep(50)) {                            // a sync that was still at it may write there too
+            std::lock_guard<std::mutex> l(g_lock);
+            if (g_worker) continue;
+            g_view = View();
+            g_view.others = !done;
+            g_view.tone = done ? 0 : 2;
+            g_view.text = done ? "Signed out, on your other devices too. The save in Google Drive stays there."
+                               : "Signed out on this PC. Google could not be told, so your other devices may still be signed in. "
+                                 "You can end that on Google's page.";
+            g_leaving = false;
+            return;
+        }
     }).detach();
 }
 
@@ -840,7 +862,7 @@ void tick(bool playing) {
 
 bool pending() {
     std::lock_guard<std::mutex> l(g_lock);
-    return g_worker || g_after;
+    return g_worker || g_leaving || g_after;
 }
 
 }  // namespace cloud

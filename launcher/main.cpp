@@ -602,7 +602,7 @@ static void backups_popup() {
         else {
             failed = mhfu_saves_restore(root.c_str(), &list[sel], 0, err, sizeof err) != 0;
             mhfu_saves_disown();
-            if (!failed) cloud::sync(false);        // it is the newest one now: to the cloud save too
+            if (!failed && cloud::view().linked) cloud::sync(false);        // it is the newest one now: to the cloud save too
             msg = failed ? std::string(err) : std::string("Done: your save is the one from ") + when + ".";
             sel = -1;
             reload();
@@ -679,6 +679,7 @@ static void cloud_popup() {
         ImGui::Text("Profile: %s", g_cfg.profile.c_str());
         ImGui::Spacing();
         cloud_text(v);
+        if (v.others && ImGui::Button("Open Google's page")) open_in_shell(cloud::ACCESS_PAGE);
         ImGui::BeginDisabled(v.busy || !cloud_select());
         if (ImGui::Button("Sign in with Google")) cloud::sign_in();
         ImGui::EndDisabled();
@@ -1772,11 +1773,12 @@ int main(int, char **) {
             if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) g_quit = true;
         }
         // The cloud save goes on while the game runs. Closed meanwhile, the launcher is only
-        // hidden until the last save was sent.
+        // hidden until the last save was sent. So it is until Google knows of a sign-out.
         const bool playing = game_running();
         cloud::tick(playing);
         if (g_quit || hidden) {
-            const bool wait = cloud::view().linked && (playing || cloud::pending());
+            const cloud::View v = cloud::view();
+            const bool wait = v.leaving || (v.linked && (playing || cloud::pending()));
             if (hidden && game_wanted_back()) {
                 hidden = g_quit = false;
                 game_waits_hidden(false);

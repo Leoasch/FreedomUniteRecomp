@@ -27,8 +27,9 @@ Limited Use requirements.
 
 ## How to stop, and delete everything
 
-- **Sign out** in the game's Cloud save window removes the sign-in from the device and cancels the access at
-  Google, which signs out your other devices too.
+- **Sign out** in the game's Cloud save window removes the sign-in from the device at once and cancels the access at
+  Google, which signs out your other devices too. If Google cannot be reached, the game says so: then only this device is
+  signed out, and the access stays until you remove it yourself (see the next point).
 - You can also remove the access in your Google Account, at
   [myaccount.google.com/connections](https://myaccount.google.com/connections).
 - The save in Drive stays until you delete it: delete the folder `Freedom Unite saves`.
@@ -38,4 +39,4 @@ Limited Use requirements.
 Use the support email address shown on Google's sign-in page, or the GitHub page this file is on. Changes to this policy
 are published here.
 
-Last changed: 28 December 2026
+Last changed: 30 December 2026

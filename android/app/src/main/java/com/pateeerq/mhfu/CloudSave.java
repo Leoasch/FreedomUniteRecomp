@@ -63,6 +63,10 @@ final class CloudSave {
     volatile String text = "";
     volatile boolean fetching, askNext;                     // askNext: there is something to fetch or to ask at the next start
     volatile boolean tell;                                  // it worked, but `text` should be read before playing
+    volatile boolean leaving, others;                       // signed out here: Google is being told; it could not be (ACCESS_PAGE)
+    volatile int outs;                                      // sign-outs so far: what began before one has nothing to say after it
+    /** Where the player can end the access on Google's side. */
+    static final String ACCESS_PAGE = "https://myaccount.google.com/connections";
     String hereWhen = "", cloudWhen = "", cloudDevice = "";  // with ASK
     private String askedHere, askedThere, access;
     private long accessUntil;
@@ -486,7 +490,8 @@ final class CloudSave {
 
     /** Google's sign-in for devices: a code to type in the browser. Blocks until it is done. */
     int signIn(ShowCode show) {
-        stopSignIn = false;
+        if (leaving) return FAILED;                             // `text` says so
+        stopSignIn = others = false;
         try {
             Answer a = form("/device/code", "client_id=" + esc(id) + "&scope=" + esc(SCOPE));
             JSONObject j = a.json();
@@ -539,13 +544,30 @@ final class CloudSave {
         return FAILED;
     }
 
-    /** Off this phone, and the access cancelled at Google. The save in Drive stays. Blocks. */
+    /** Off this phone at once, and the access cancelled at Google: `text` says whether it was. The save in Drive stays. Blocks. */
     void signOut() {
-        String token = get("refresh");
-        store.put("refresh", "");
-        base("");
-        access = null;
-        text = "Signed out, on your other devices too. The save in Google Drive stays there.";
-        try { if (!token.isEmpty()) form("/revoke", "token=" + esc(token)); } catch (Exception ignored) { }
+        String token;
+        synchronized (this) {
+            token = get("refresh");
+            if (leaving || token.isEmpty()) return;
+            leaving = true;
+            others = false;
+            outs++;
+        }
+        boolean done = false;
+        try {
+            store.put("refresh", "");
+            base("");
+            access = null;
+            text = "Signed out on this phone. Telling Google...";
+            Answer a = form("/revoke", "token=" + esc(token));
+            done = a.status == 200 || a.status == 400 && a.json().optString("error").equals("invalid_token");   // or it was cancelled before
+        } catch (Exception ignored) { }
+        synchronized (running) {                                // a sync that was still at it writes there too
+            others = !done;
+            text = done ? "Signed out, on your other devices too. The save in Google Drive stays there."
+                    : "Signed out on this phone. Google could not be told, so your other devices may still be signed in. You can end that on Google's page.";
+            leaving = false;
+        }
     }
 }

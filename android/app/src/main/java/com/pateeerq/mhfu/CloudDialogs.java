@@ -158,7 +158,9 @@ final class CloudDialogs {
             h.postDelayed(this::tick, 4000);
         }
         private void send() {
+            final int outs = c.outs;
             int r = c.sync(false, CloudSave.NONE);
+            if (outs != c.outs) return;                         // signed out meanwhile: the menu says how that went
             retryAt = r == CloudSave.OFFLINE || r == CloudSave.FAILED ? System.currentTimeMillis() + RETRY_MS : 0;
             // Each trouble is said once, not every minute; that it was sent, always.
             int now = r == CloudSave.OK && c.askNext ? CloudSave.ASK : r;
@@ -181,8 +183,9 @@ final class CloudDialogs {
     /** The menu's "Cloud save". restart: the game closed and started again, at SetupActivity. */
     static void open(Activity a, Runnable restart) {
         final CloudSave c = get(a);
+        if (c.leaving) { dialog(a).setMessage(c.text).setNegativeButton("Close", null).show(); return; }
         if (!c.signedIn()) {
-            dialog(a).setMessage("Your save is kept in your own Google Drive, and your phone and your PC take turns with it: "
+            dialog(a).setMessage((c.others ? c.text + "\n\n" : "") + "Your save is kept in your own Google Drive, and your phone and your PC take turns with it: "
                             + "sign in on both with the same account.\n\nEach save you make is sent, and a newer one is fetched when "
                             + "the game starts. The game only sees the files it made there itself.")
                     .setPositiveButton("Sign in with Google", (d, w) -> signIn(a, restart))
@@ -193,12 +196,30 @@ final class CloudDialogs {
         dialog(a).setMessage("Signed in to Google Drive." + (c.text.isEmpty() ? "" : "\n\n" + c.text)
                         + "\n\nBefore you go on playing on another device, wait for \"Sent to Google Drive\".")
                 .setPositiveButton("Sync now", (d, w) -> syncNow(a, restart))
-                .setNeutralButton("Sign out", (d, w) -> new Thread(() -> {
-                    c.signOut();
-                    a.runOnUiThread(() -> toast(a, c.text));
-                }).start())
+                .setNeutralButton("Sign out", (d, w) -> signOut(a))
                 .setNegativeButton("Close", null)
                 .show();
+    }
+
+    private static void signOut(Activity a) {
+        final CloudSave c = get(a);
+        final AlertDialog wait = dialog(a).setMessage("Signed out on this phone. Telling Google...").setNegativeButton("Hide", null).show();
+        new Thread(() -> {
+            c.signOut();
+            a.runOnUiThread(() -> {
+                if (gone(a)) { toast(a, c.text); return; }
+                wait.dismiss();
+                AlertDialog.Builder b = dialog(a).setMessage(c.text).setNegativeButton("Close", null);
+                if (c.others) b.setPositiveButton("Open Google's page", (d, w) -> {
+                    try {
+                        a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(CloudSave.ACCESS_PAGE)));
+                    } catch (Exception e) {
+                        toast(a, "No browser was found. Open " + CloudSave.ACCESS_PAGE + " on any device.");
+                    }
+                });
+                b.show();
+            });
+        }).start();
     }
 
     private static void syncNow(Activity a, Runnable restart) {
